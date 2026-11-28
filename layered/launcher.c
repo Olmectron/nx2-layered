@@ -138,9 +138,9 @@ static void message(char mark_, const char *title, const char *body, const char 
         padUpdate(&pad);
         if (padGetButtonsDown(&pad) & (HidNpadButton_Plus | HidNpadButton_B)) break;
         header(mark_, LFS_DISPLAY, "nx2-layered - started through kaiHEN's LayeredFS", NULL);
-        round_box(96, 150, W - 192, 440, 18, mark_ == '!' ? C_WARN_BG : C_CARD);
-        text_mid(W / 2, 186, title, 3, mark_ == '!' ? C_WARN : C_TEXT);
-        int y = 250;
+        round_box(96, 140, W - 192, 490, 18, mark_ == '!' ? C_WARN_BG : C_CARD);
+        text_mid(W / 2, 170, title, 3, mark_ == '!' ? C_WARN : C_TEXT);
+        int y = 226;
         for (const char *line = body; *line;) {  // (one paragraph per line of the body: the steps one under another)
             const char *end = strchr(line, '\n');
             char part[400];
@@ -486,7 +486,15 @@ int main(int argc, char **argv) {
                  "1.  Close this title: press + here, then HOME, then X. Don't take any game card out before it is closed.\n"
                  "2.  Insert the game card of %s (or download it, if it isn't a card's).\n"
                  "3.  Start %s from HOME: it starts %s.", LFS_DISPLAY, dname, dname, dname, LFS_DISPLAY);
-        message('!', "Close this, then insert the game card", body, "To undo it instead, open Put back and restore saves.");
+        // (what the console said of it, for a report: a digital game taken as not here is a false positive)
+        nsInitialize();
+        card_check(donor, HOME "/card-check.txt");
+        nsExit();
+        static char note[700];
+        snprintf(note, sizeof note, "If %s is a digital game (downloaded) and you still see this, it is a false positive: close this "
+                 "title and open %s, which starts %s; and please send /nx2/" LFS_NAME "/card-check.txt with a report. To undo all "
+                 "of this instead, open Put back and restore saves.", dname, dname, LFS_DISPLAY);
+        message('!', "Close this, then insert the game card", body, note);
         goto end;
     }
     // started: the title this was started over, again (its program restarted), or another

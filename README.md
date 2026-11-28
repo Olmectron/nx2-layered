@@ -97,6 +97,7 @@ insert it, close the title from HOME, and open that game.
 | File | What it says |
 |---|---|
 | `/nx2/<name>/layered-log.txt` | What the program did the last time it was opened, step by step: what it put back, the titles it found, the one it chose and why, the saves it copied, what it moved, and what it asked the console to start |
+| `/nx2/<name>/card-check.txt` | Written when the program asks for a game card: what the console said of that title. If the title is a digital game and it still asked for its card (a false positive), close the title, open that game from HOME (it starts yours), and send this file |
 | `/nx2/restore-log.txt` | What Put back and restore saves did |
 | `/kaihen/layeredfs/status.txt` | Written by kaiHEN when a game starts: the folder the last game's code and files were read from |
 

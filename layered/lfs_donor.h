@@ -122,6 +122,36 @@ static int usable(u64 id) {
     return ok;
 }
 
+// What the console said of a title that was taken as not here, written to a file for a report (a game that is there taken as not
+// here: a false positive, to be told apart from the rest by what is in this file).
+static void card_check(u64 id, const char *path) {
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    const u32 v = hosversionGet();
+    fprintf(f, "Why a title was taken as not here (nx2-layered)\n\nthe title: %016llx\nthe title the program ran over: %016llx\n"
+            "system version: %u.%u.%u\n\n", (unsigned long long)id, (unsigned long long)lfs_host, HOSVER_MAJOR(v), HOSVER_MINOR(v),
+            HOSVER_MICRO(v));
+    NsApplicationContentMetaStatus st[16];
+    s32 n = 0;
+    const Result rc = nsListApplicationContentMetaStatus(id, 0, st, 16, &n);
+    fprintf(f, "content meta status: result %x, %d entr%s (storage: 1 host, 2 game card, 3 built-in system, 4 built-in user, "
+            "5 SD card, 6 any)\n", rc, (int)n, n == 1 ? "y" : "ies");
+    for (s32 k = 0; k < n && k < 16; k++)
+        fprintf(f, "  %d: type %u, storage %u, version %u\n", (int)k, st[k].meta_type, st[k].storageID, st[k].version);
+    for (int src = 0; src < 3; src++) {
+        static const NsApplicationControlSource srcs[3] = {NsApplicationControlSource_CacheOnly, NsApplicationControlSource_Storage,
+                                                            NsApplicationControlSource_StorageOnly};
+        static const char *const names[3] = {"cached", "storage", "storage only (needs the game there)"};
+        fprintf(f, "control data, %s: %s\n", names[src], control_of(id, srcs[src]) ? "read" : "NOT read");
+    }
+    NsApplicationRecord rec[64];
+    s32 got = 0;
+    if (R_SUCCEEDED(nsListApplicationRecord(rec, 64, 0, &got)))
+        for (s32 k = 0; k < got; k++)
+            if (rec[k].application_id == id) fprintf(f, "its record: last event %u, attributes %u\n", rec[k].last_event, rec[k].attributes);
+    fclose(f);
+}
+
 static u64 base01(u64 id) { return (id & 0x00FFFFFFFFFFFFFFull) | 0x0100000000000000ull; }
 static u64 base04(u64 id) { return (id & 0x00FFFFFFFFFFFFFFull) | 0x0400000000000000ull; }
 static int has(u64 id) {
