@@ -99,16 +99,26 @@ static int on_card(u64 id) {
 // (StorageOnly), which can't be done without the card. Asked once per title.
 static u64 asked_ids[64];
 static int asked_ok[64], asked_n;
+static u64 lfs_host;  // (the title the program runs over, set by the direct program: it is running, so it is there)
 static int usable(u64 id) {
     for (int k = 0; k < asked_n; k++)
         if (asked_ids[k] == id) return asked_ok[k];
-    int storages = 0;
+    int storages = 0, ok;
+    const char *said;
     const int where = lfs_where(id, &storages);
-    const int ok = where == 1 || (where == 2 && control_of(id, NsApplicationControlSource_StorageOnly));
+    if (lfs_host && ((lfs_host ^ id) & 0x00FFFFFFFFFFF000ull) == 0) {
+        ok = 1, said = "the title this was opened over: running now, so it is here";
+    } else if (where == 1) {
+        ok = 1, said = "installed";
+    } else {
+        // on a game card, or a title the status says nothing of (a Switch 2 game card's said nothing: storage 0, while it was in and
+        // running; 2026-11-28): its content read, which can be done only while it is there
+        ok = control_of(id, NsApplicationControlSource_StorageOnly);
+        said = where == 2 ? (ok ? "on its game card, which is in" : "on its game card, which isn't in")
+                          : (ok ? "its content can be read: it is here" : "can't start now: its game card isn't in, or it isn't downloaded");
+    }
     if (asked_n < 64) asked_ids[asked_n] = id, asked_ok[asked_n++] = ok;
-    say("  %016llx: %s (storage %x)\n", (unsigned long long)id,
-        where == 1 ? "installed" : where == 2 ? (ok ? "on its game card, which is in" : "on its game card, which isn't in")
-                                              : "can't start now: its game card isn't in, or it isn't downloaded", storages);
+    say("  %016llx: %s (storage %x)\n", (unsigned long long)id, said, storages);
     return ok;
 }
 

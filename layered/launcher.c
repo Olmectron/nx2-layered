@@ -386,6 +386,7 @@ int main(int argc, char **argv) {
             (unsigned long long)(need_journal >> 10));
     svcGetInfo(&host, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
     if ((host >> 56) == 0x04 && has(base01(host))) host = base01(host);  // (an enhanced edition: its 01 record)
+    lfs_host = host;
     say("titles on the console (with any game card it knows): %d; this program was started over %016llx\n", lfs_n, (unsigned long long)host);
     // The settings, before anything is moved: unless "don't show this again" was checked (then B held shows them). Whatever keeps
     // the game from starting (a file missing, no title to run it in place of, the title's save too small) shows them again, with
