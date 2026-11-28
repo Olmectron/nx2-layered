@@ -18,6 +18,7 @@ donor. Nothing of the game is relinked or translated: it runs as on its console,
 kaiHEN's LayeredFS serves code and files, not saves: the next start, or Put back and restore saves, swaps the saves back.
 """
 import json
+import re
 import os
 import shutil
 import struct
@@ -77,10 +78,11 @@ def make(name, shown=None):
     # the size of a user's save and of its journal the game asks for (its control data; 0 0 when the dump didn't say: then nothing
     # is checked): a title it runs in place of with less is warned of, and the automatic choices prefer one with enough
     save = [int(x) for x in info.get('save') or (0, 0)]
+    version = re.sub(r'[^0-9A-Za-z._ -]', '', str(info.get('version') or ''))[:15]  # (the version built in: its display version)
     cflags, _ = B.target_flags('switch2')
     elf = f'{obj}/launcher.elf'
     B.run([B.GCC, *B.ARCH, '-O2', '-Wall', *cflags, f'-DLFS_NAME="{name}"', f'-DLFS_DISPLAY="{display}"', f'-DLFS_TITLE=0x{title:016x}ull',
-           f'-DLFS_KIND={kind}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_JOURNAL={save[1]}ull', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
+           f'-DLFS_KIND={kind}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
     open(f'{obj}/direct.txt', 'w', encoding='utf-8').write(f'{title:016x} {kind} {display}\nsave {save[0]} {save[1]}\n')  # (for Donor options)
     nacp = f'{obj}/launcher.nacp'
     named = shown.get('title') or info.get('title') or name

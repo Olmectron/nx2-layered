@@ -26,6 +26,9 @@
 #define LFS_DISPLAY LFS_NAME  // (the game's name as the homebrew menu shows it, for the on-screen message; the short name if none)
 #endif
 
+#ifndef LFS_VERSION
+#define LFS_VERSION ""  // (the game's version as built in, with its update if one was given: its display version)
+#endif
 #ifndef LFS_SAVE
 #define LFS_SAVE 0ull     // (the size of a user's save the game asks for, and of its journal: given at the build, from its control
 #define LFS_JOURNAL 0ull  // data; 0 when not known, and then nothing is checked)
@@ -448,6 +451,14 @@ int main(int argc, char **argv) {
     const u64 run = run_id(donor);
     const int card_out = !usable(donor);  // (its game card isn't in, or it isn't downloaded: it can't be started from here)
     nsExit();
+    if (is_self(donor)) {  // (in its own place, the game gets its installed copy's update: the two versions, side by side)
+        char inst[0x20] = {0};
+        if (control_of(donor, NsApplicationControlSource_CacheOnly) || control_of(donor, NsApplicationControlSource_Storage))
+            snprintf(inst, sizeof inst, "%.15s", ctl->nacp.display_version);
+        say("versions: the game's code and files are %s; its installed copy is %s%s\n", LFS_VERSION[0] ? LFS_VERSION : "(not known)",
+            inst[0] ? inst : "(not known)", LFS_VERSION[0] && inst[0] && strcmp(LFS_VERSION, inst) ? " -- they differ: what the game reads "
+            "of its installed copy (its update's data, add-on content) may not match" : "");
+    }
     say("the donor: %016llx, %s (runs as %016llx)%s%s\n", (unsigned long long)donor, dname, (unsigned long long)run,
         is_self(donor) ? " (the game itself)" : "", card_out ? "; its game card isn't in" : "");
     if (!is_self(donor)) back_up_saves(donor);

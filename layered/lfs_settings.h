@@ -270,7 +270,9 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         const char *labels[6] = {"Runs in place of", "The chosen title", "Save slot", "May run in place of itself", "Don't show this again", ""};
         char values[6][128];
         snprintf(values[ROW_MODE], sizeof values[0], "< %s >", mode_short[g->cfg.mode]);
-        snprintf(values[ROW_TITLE], sizeof values[0], "%s", g->cfg.title ? title_name(g->cfg.title) : "none yet (A: choose)");
+        if (g->cfg.title)  // (said when it can't start now: its card out, or not downloaded)
+            snprintf(values[ROW_TITLE], sizeof values[0], "%.70s%s", title_name(g->cfg.title), usable(g->cfg.title) ? "" : "  (not here now)");
+        else snprintf(values[ROW_TITLE], sizeof values[0], "none yet (A: choose)");
         snprintf(values[ROW_SLOT], sizeof values[0], "< Slot %d - %s >", g->cfg.slot, used[g->cfg.slot] ? "has a save" : "empty");
         snprintf(values[ROW_SELF], sizeof values[0], "< %s >", g->cfg.self ? "Yes" : "No");
         values[ROW_ASK][0] = values[ROW_START][0] = 0;

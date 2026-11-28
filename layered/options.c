@@ -93,6 +93,7 @@ int main(int argc, char **argv) {
     move_old();
     const int have_ns = R_SUCCEEDED(nsInitialize());
     if (have_ns) titles_read();
+    svcGetInfo(&lfs_host, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);  // (the title this runs over: running, so it is here)
     read_games();
     int at = 0, top = 0;
     while (appletMainLoop()) {
