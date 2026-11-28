@@ -80,6 +80,12 @@ title whose save is smaller than the game's asks for), the settings show again w
 If the title it runs in place of is on a game card that isn't in, everything is set up and a full screen asks for the card:
 insert it, close the title from HOME, and open that game.
 
+| A game's settings, before it starts | Choosing the title it runs in place of |
+|---|---|
+| <img src="docs/settings.png" alt="A game's settings: the title it runs in place of, the save slot, and Start" width="420"> | <img src="docs/options.png" alt="The titles of the right kind, with what can and can't start now" width="420"> |
+| **When the title's game card isn't in** | **Put back and restore saves** |
+| <img src="docs/card.png" alt="The steps, in order: close this title, insert the card, start that title" width="420"> | <img src="docs/restore.png" alt="Putting everything back, with progress" width="420"> |
+
 ## What is experimental about it
 
 - The game runs with the installed title's description (its `main.npdm`, which the console checks and can't be replaced): its
