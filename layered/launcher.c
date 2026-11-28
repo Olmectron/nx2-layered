@@ -1,0 +1,493 @@
+// A game you own, started by the console itself in place of a title installed on it, through kaiHEN's LayeredFS (an experiment).
+//
+// tools/layered.py builds one of these for each game: LFS_NAME (its folder, /nx2/<name>/), LFS_TITLE (its title id) and
+// LFS_KIND (lfs_donor.h: 1 a compatibility-mode game, 2 a native game, 3 an enhanced edition) are given at the build. The game's
+// code (exefs/: its modules, and stubs for the ones it hasn't) and its files (romfs.bin) are on the card in its folder. Started
+// from the homebrew menu, this:
+//   1. puts back what an earlier start moved (one game's at a time is in place: the state is /nx2/.layered);
+//   2. shows the game's settings (lfs_settings.h; not when "don't show this again" is checked, unless B is held as it opens),
+//      then picks the title the game is to run in place of, the "donor", as Donor options chose for it (/nx2/<name>/donor.cfg,
+//      lfs_donor.h): by default the title the homebrew menu was started over when it is of the right kind (the game itself too),
+//      else another of that kind that can start now, the game itself last; or always that title, one at random, or one chosen;
+//   3. moves the game's exefs/ and romfs.bin into sdmc:/kaihen/contents/<donor's folder>/ (renames on the card: nothing copied),
+//      setting aside a folder of mods the donor had there;
+//   4. copies the donor's saves to the card, read-only, the first time it is used, and puts the game's own saves in its place
+//      (swap_in; the next start, or Put back and restore saves, swaps them back);
+//   5. asks the system to start the donor, and ends: kaiHEN serves the game's code and files in the donor's place. A donor on a
+//      game card that isn't in is set up all the same, and a full screen asks for its card: close this title and open that one.
+// Putting everything back without starting a game is Put back and restore saves' (layered/restore.c).
+// What it did is in /nx2/<name>/layered-log.txt.
+#include <switch.h>
+
+#ifndef LFS_NAME
+#error LFS_NAME, LFS_TITLE and LFS_KIND are given by tools/layered.py
+#endif
+#ifndef LFS_DISPLAY
+#define LFS_DISPLAY LFS_NAME  // (the game's name as the homebrew menu shows it, for the on-screen message; the short name if none)
+#endif
+
+#ifndef LFS_SAVE
+#define LFS_SAVE 0ull     // (the size of a user's save the game asks for, and of its journal: given at the build, from its control
+#define LFS_JOURNAL 0ull  // data; 0 when not known, and then nothing is checked)
+#endif
+#define HOME "sdmc:/nx2/" LFS_NAME
+#include "lfs_core.h"  // (the state and how it is undone, the copies of saves, a title's name)
+
+static u64 state_folder;  // (what move_in wrote to the state file, for the saves' fields added after it)
+static int state_kept;
+
+#include "lfs_donor.h"   // (the kinds, their rule, and Donor options' choice)
+#include "lfs_screen.h"  // (the full-screen messages)
+#include "lfs_settings.h"  // (the settings shown before the game starts)
+
+static int is_self(u64 d) { return folder_of(d) == folder_of(LFS_TITLE); }
+static DonorCfg cfg;
+static u64 host;        // (the title the homebrew menu was started over: its 01 record for an enhanced edition)
+static char why[300];   // (why there is no donor, for the message)
+// may d be the donor: one title per game, of the game's kind, and not the game itself unless the options allow it (they do by
+// default: run in its own place it gets the installed copy's update and saves, which may not match the version on the card)
+static u64 need_save = LFS_SAVE, need_journal = LFS_JOURNAL;  // (the game's save: from the build, else its installed copy's)
+static int save_first;  // (set while the automatic and random choices look for a title whose save is large enough)
+static int allowed(u64 d, int prefer) {
+    return listed(d) && of_kind(LFS_KIND, d, prefer) && (cfg.self || !is_self(d)) &&
+           (!save_first || is_self(d) || save_fits(d, need_save, need_journal));
+}
+// a known title of the kind whose game card isn't in (it is set up, and its card asked for)
+static u64 a_card(void) {
+    for (int pass = 0; pass < (LFS_KIND == 3 ? 2 : 1); pass++)
+        for (int k = 0; k < lfs_n; k++)
+            if (allowed(lfs_ids[k], pass == 0) && on_card(lfs_ids[k]) && !usable(lfs_ids[k])) return lfs_ids[k];
+    for (int pass = 0; pass < (LFS_KIND == 3 ? 2 : 1); pass++)  // (then one that can't start for another reason: not downloaded)
+        for (int k = 0; k < lfs_n; k++)
+            if (allowed(lfs_ids[k], pass == 0) && !usable(lfs_ids[k])) return lfs_ids[k];
+    return 0;
+}
+static void none_of_kind(void) {
+    snprintf(why, sizeof why, "This console has no title to run it in place of: it runs in place of %s%s. Insert any such game "
+             "card and start it once from HOME (the console then knows it), or install such a game, and open this again.",
+             LFS_KIND == 1 ? "a compatibility-mode title" : LFS_KIND == 2 ? "a native title" : "an enhanced edition or a native title",
+             cfg.self ? "" : " other than the game itself (Donor options)");
+}
+// The donor, by the options; 0 if there is none (`why` says why).
+static u64 pick(void) {
+    const int passes = LFS_KIND == 3 ? 2 : 1;
+    if (cfg.mode == MODE_CURRENT || cfg.mode == MODE_TITLE) {
+        const u64 d = cfg.mode == MODE_CURRENT ? host : cfg.title;
+        const char *what = cfg.mode == MODE_CURRENT ? "The title the homebrew menu was opened over" : "The title chosen in Donor options";
+        if (!d || !has(d)) {
+            snprintf(why, sizeof why, "%s isn't one this console lists. Choose another in Donor options.", what);
+            return 0;
+        }
+        if (!allowed(d, 0)) {
+            if (never_donor(d)) snprintf(why, sizeof why, "%s is never used as a title to run a game in place of. Choose another.", what);
+            else if (is_self(d)) snprintf(why, sizeof why, "%s is the game itself, which Donor options say it may not replace.", what);
+            else snprintf(why, sizeof why, "%s is %s title, and %s %s Open it over another title, or change Donor options.", what,
+                          kind_of_title(d), LFS_DISPLAY, kind_rule(LFS_KIND));
+            return 0;
+        }
+        return d;
+    }
+    // (automatic and at random: first among the titles whose save is as large as the game's asks for, then among all)
+    for (save_first = 1; save_first >= 0; save_first--) {
+        if (cfg.mode == MODE_RANDOM) {
+            static u64 cands[512];
+            int n = 0;
+            for (int pass = 0; pass < passes && !n; pass++)
+                for (int k = 0; k < lfs_n; k++)
+                    if (allowed(lfs_ids[k], pass == 0) && usable(lfs_ids[k])) cands[n++] = lfs_ids[k];
+            if (n) {
+                const u64 d = cands[randomGet64() % (u64)n];
+                say("at random, of %d that can start now%s\n", n, save_first ? " with a save large enough" : "");
+                save_first = 0;
+                return d;
+            }
+        } else {  // (auto: the host, then another that can start now, the game itself last)
+            for (int pass = 0; pass < passes; pass++) {
+                const int prefer = pass == 0;
+                u64 d = 0;
+                if (host && has(host) && allowed(host, prefer) && usable(host)) d = host;
+                for (int k = 0; k < lfs_n && !d; k++)
+                    if (!is_self(lfs_ids[k]) && allowed(lfs_ids[k], prefer) && usable(lfs_ids[k])) d = lfs_ids[k];
+                if (!d && has(LFS_TITLE) && allowed(LFS_TITLE, prefer) && usable(LFS_TITLE)) d = LFS_TITLE;
+                if (d) {
+                    save_first = 0;
+                    return d;
+                }
+            }
+        }
+    }
+    save_first = 0;
+    const u64 card = a_card();
+    if (!card) none_of_kind();
+    return card;
+}
+
+// A full screen, drawn by this program (not the system's dialog, which closed the title under the homebrew menu with an error,
+// 2026-11-28), until + or B: then this returns to the homebrew menu, and the title is closed from HOME by the user.
+static void message(char mark_, const char *title, const char *body, const char *body2) {
+    say("on screen: %s\n", title);
+    if (!px && !screen_open()) return;
+    PadState pad;
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&pad);
+    padUpdate(&pad);
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        if (padGetButtonsDown(&pad) & (HidNpadButton_Plus | HidNpadButton_B)) break;
+        header(mark_, LFS_DISPLAY, "nx2-layered - started through kaiHEN's LayeredFS", NULL);
+        round_box(96, 150, W - 192, 340, 18, mark_ == '!' ? C_WARN_BG : C_CARD);
+        text_mid(W / 2, 186, title, 3, mark_ == '!' ? C_WARN : C_TEXT);
+        int y = text_wrap(140, 250, body, 2, C_TEXT, 82, 32);
+        if (body2) text_wrap(140, y + 20, body2, 2, C_DIM, 82, 32);
+        footer("+  Back to the homebrew menu");
+        present();
+    }
+    screen_close();
+}
+#define LOGNOTE "What was done is in /nx2/" LFS_NAME "/layered-log.txt."
+
+
+// before the run: returns 1 if the saves were swapped (so put_back is to swap them out), 0 if not (nothing written)
+static int swap_in(u64 donor) {
+    if (exists(HOME "/nosaveswap")) {
+        say("saves: <folder>/nosaveswap is there: the game saves into the donor's, and they stay there\n");
+        return 0;
+    }
+    static FsSaveDataInfo users[16];
+    const int n = donor_saves(donor, users, 16);
+    if (n < 0) {
+        say("saves: the system's list of saves can't be read: not swapped\n");
+        return 0;
+    }
+    char cur[256], to[256];
+    snprintf(cur, sizeof cur, "sdmc:/nx2/.donor-saves/%016llx/current", (unsigned long long)folder_of(donor));
+    mkdir("sdmc:/nx2/.donor-saves", 0777);
+    snprintf(to, sizeof to, "sdmc:/nx2/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
+    mkdir(to, 0777);
+    rm_tree(cur);
+    mkdir(cur, 0777);
+    // every donor save copied first; one copy that isn't whole stops it all, before anything is written
+    for (int k = 0; k < n; k++) {
+        FsFileSystem fs;
+        user_dir(to, sizeof to, cur, &users[k]);
+        copy_errors = 0;
+        if (R_FAILED(open_save(&users[k], 0, &fs))) copy_errors++;
+        else copy_dir(&fs, "/", to, 0), fsFsClose(&fs);
+        if (copy_errors) {
+            say("saves: the donor's save of a user couldn't be copied whole (%d errors): not swapped, nothing written\n", copy_errors);
+            return 0;
+        }
+    }
+    // then each emptied and given the game's own from the card. All or none: if one user's can't be written whole, the ones
+    // done are given back the donor's own (from the copy just made) and nothing is swapped. (Swapping some users and not others
+    // left a user with the donor's own save under the game, which the next start would have copied over the game's save on the
+    // card; 2026-11-28, found before any run.)
+    char slot[200];
+    slot_dir(slot, sizeof slot, LFS_NAME, cfg.slot);
+    mkdir(slot, 0777);
+    say("saves: slot %d (%s)\n", cfg.slot, slot);
+    int given = 0, done = 0, failed = 0;
+    for (int k = 0; k < n && !failed; k++) {
+        FsFileSystem fs;
+        char from[256];
+        user_dir(from, sizeof from, slot, &users[k]);
+        if (R_FAILED(open_save(&users[k], 1, &fs))) {
+            say("saves: the donor's save of a user can't be opened to write\n");
+            failed = 1;
+            break;
+        }
+        copy_errors = 0;
+        if (R_FAILED(fsFsCleanDirectoryRecursively(&fs, "/"))) copy_errors++;
+        if (exists(from)) copy_in(&fs, from, "/", 0), given++;
+        if (R_FAILED(fsFsCommit(&fs))) copy_errors++;
+        fsFsClose(&fs);
+        done = k + 1;
+        if (copy_errors) {
+            say("saves: the game's save of a user went into the donor's with %d errors\n", copy_errors);
+            failed = 1;
+        }
+    }
+    if (failed) {
+        int rolled = 1;
+        for (int k = 0; k < done; k++) {
+            FsFileSystem fs;
+            char was[256];
+            user_dir(was, sizeof was, cur, &users[k]);
+            copy_errors = 0;
+            if (R_FAILED(open_save(&users[k], 1, &fs))) {
+                rolled = 0;
+                continue;
+            }
+            fsFsCleanDirectoryRecursively(&fs, "/");
+            if (exists(was)) copy_in(&fs, was, "/", 0);
+            if (R_FAILED(fsFsCommit(&fs))) copy_errors++;
+            fsFsClose(&fs);
+            if (copy_errors) rolled = 0;
+        }
+        if (rolled) {
+            say("saves: not swapped; the donor's own put back as they were (the game saves into the donor's this time)\n");
+            return 0;
+        }
+        // (not all could be put back: the swap is kept as done, so the next start copies them out and puts the donor's back
+        // from its copy, which stays)
+        say("saves: the donor's own couldn't all be put back now: the next start will (their copy is in %s)\n", cur);
+        return 1;
+    }
+    say("saves: %d user(s) of the donor's; their saves copied to %s, and %d given the game's from the card (the rest start anew)\n",
+        n, cur, given);
+    return 1;
+}
+static void back_up_saves(u64 donor) {
+    char top[128];
+    snprintf(top, sizeof top, "sdmc:/nx2/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
+    char old[128];
+    snprintf(old, sizeof old, OLD_ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
+    if (exists(old) && !exists(top)) {
+        say("the donor's saves were copied before, by an earlier version (%s): not again\n", old);
+        return;
+    }
+    if (exists(top)) {
+        say("the donor's saves were copied before (%s): not again\n", top);
+        return;
+    }
+    mkdir("sdmc:/nx2/.donor-saves", 0777);
+    mkdir(top, 0777);
+    FsSaveDataInfoReader reader;
+    if (R_FAILED(fsOpenSaveDataInfoReader(&reader, FsSaveDataSpaceId_User))) {
+        say("the system's list of saves can't be read: the donor's saves are NOT copied\n");
+        return;
+    }
+    FsSaveDataInfo info[32];
+    int copied = 0;
+    for (;;) {
+        s64 n = 0;
+        if (R_FAILED(fsSaveDataInfoReaderRead(&reader, info, 32, &n)) || n <= 0) break;
+        for (s64 k = 0; k < n; k++) {
+            if (folder_of(info[k].application_id) != folder_of(donor) || info[k].save_data_type != FsSaveDataType_Account) continue;
+            FsSaveDataAttribute attr = {0};
+            attr.application_id = info[k].application_id, attr.uid = info[k].uid, attr.save_data_type = FsSaveDataType_Account;
+            attr.save_data_rank = FsSaveDataRank_Primary, attr.save_data_index = info[k].save_data_index;
+            FsFileSystem fs;
+            if (R_FAILED(fsOpenReadOnlySaveDataFileSystem(&fs, FsSaveDataSpaceId_User, &attr))) continue;  // (read-only: nothing written)
+            char to[192];
+            snprintf(to, sizeof to, "%s/%016llx%016llx", top, (unsigned long long)info[k].uid.uid[1], (unsigned long long)info[k].uid.uid[0]);
+            copy_dir(&fs, "/", to, 0);
+            fsFsClose(&fs);
+            copied++;
+        }
+    }
+    fsSaveDataInfoReaderClose(&reader);
+    say("the donor's saves copied, read-only, to %s: %d\n", top, copied);
+}
+
+// ---------------------------------------------------------------- the game moved into the donor's place
+// (folder_id: the program id the donor runs with, which names its kaiHEN folder — a Switch 2 Edition's 04, not its 01 record id)
+static int move_in(u64 folder_id) {
+    char at[256], from[256], to[256];
+    snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)folder_of(folder_id));
+    if (!exists(HOME "/exefs/main") || !exists(HOME "/romfs.bin")) {
+        say("the game's code or files aren't in " HOME " (exefs/main, romfs.bin; one romfs.bin, not parts: the card is to be exFAT)\n");
+        return -1;
+    }
+    if (exists("sdmc:/kaihen/layeredfs/disabled")) say("NOTE: sdmc:/kaihen/layeredfs/disabled is there: kaiHEN won't serve the game\n");
+    mkdir("sdmc:/kaihen", 0777);
+    mkdir(CONTENTS, 0777);
+    int kept = 0;
+    if (exists(at)) {  // (the donor's own mods, set aside while the game is in its place)
+        snprintf(to, sizeof to, "%s.kept", at);
+        if (exists(to) || rename(at, to)) {
+            say("%s is there (the donor's own mods) and can't be set aside: nothing moved\n", at);
+            return -1;
+        }
+        kept = 1;
+        say("the donor's own mods set aside: %s\n", to);
+    }
+    mkdir(at, 0777);
+    FILE *f = fopen(STATE, "w");
+    if (!f) {
+        say("the state file can't be written: nothing moved\n");
+        return -1;
+    }
+    fprintf(f, "%s %016llx %d\n", LFS_NAME, (unsigned long long)folder_of(folder_id), kept);
+    state_folder = folder_of(folder_id), state_kept = kept;
+    fclose(f);
+    snprintf(to, sizeof to, "%s/exefs", at);
+    if (rename(HOME "/exefs", to)) {
+        say("the game's code not moved to %s\n", to);
+        put_back();
+        return -1;
+    }
+    snprintf(from, sizeof from, HOME "/romfs.bin"), snprintf(to, sizeof to, "%s/romfs.bin", at);
+    if (rename(from, to)) {
+        say("the game's files not moved to %s\n", to);
+        put_back();
+        return -1;
+    }
+    say("the game's code and files are in %s\n", at);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    (void)argc, (void)argv;
+    mkdir("sdmc:/nx2", 0777);
+    mkdir(HOME, 0777);
+    log_file = fopen(HOME "/layered-log.txt", "w");
+    say("%s (%016llx), %s, by kaiHEN's LayeredFS\n", LFS_NAME, (unsigned long long)LFS_TITLE, kind_name(LFS_KIND));
+    pad_start();
+    const int b_held = (padGetButtons(&pad) & HidNpadButton_B) != 0;  // (B held as it opens: the settings, even if not asked for)
+    FILE *me = fopen(HOME "/direct.txt", "w");  // (which game this folder's direct program is, for Donor options)
+    if (me) fprintf(me, "%016llx %d %s\nsave %llu %llu\n", (unsigned long long)LFS_TITLE, LFS_KIND, LFS_DISPLAY, LFS_SAVE, LFS_JOURNAL),
+                fclose(me);
+    if (put_back() < 0) {
+        say("what an earlier start moved couldn't all be put back: nothing more is done\n");
+        message('!', "An earlier game is still in place", "What an earlier start moved couldn't all be put back, so nothing "
+                "more is done. Open Put back and restore saves (in the homebrew menu), then this again.", LOGNOTE);
+        goto end;
+    }
+    // this game's files, kept by an earlier version in /nx2-relink/<name>/: moved here (/nx2/<name>/) if the user says so. Only
+    // this game's: Donor options looks at every game's.
+    int show = 0;
+    char old_list[300];
+    if (old_left(LFS_NAME, old_list, sizeof old_list) && !old_busy(LFS_NAME)) {
+        static char body0[800];
+        snprintf(body0, sizeof body0, "An earlier version kept this game's files in /nx2-relink/" LFS_NAME "/: %s. nx2-layered keeps "
+                 "them in /nx2/" LFS_NAME "/. Move them there now? They are renamed on the card: it is quick, nothing is copied.", old_list);
+        const char *note = exists(OLD_ROOT "/" LFS_NAME "/port.json") && strstr(old_list, "romfs.bin")
+                               ? "This game's nx2-relink port uses the same romfs.bin: once it is moved, the port won't find it "
+                                 "(install the port again to use it)."
+                               : NULL;
+        screen_open();
+        if (ask_yes('p', LFS_DISPLAY, body0, note, "Move them", "Not now")) {
+            const int bad = old_move(LFS_NAME);
+            say("this game's files from /nx2-relink/: %s\n", bad ? "NOT all moved" : "moved");
+        } else
+            say("this game's files from /nx2-relink/: left there (not now)\n");
+        show = 1;  // (and the settings are shown, whatever they say: what is missing is said there)
+    }
+    cfg_read(LFS_NAME, &cfg);
+    say("Donor options: %s%s; the game itself %s\n", (const char *[]){"automatic", "the title it is opened over", "at random", "one title"}[cfg.mode],
+        cfg.mode == MODE_TITLE ? "" : "", cfg.self ? "may be its own donor" : "is never its own donor");
+    if (cfg.mode == MODE_TITLE) say("  the title chosen: %016llx\n", (unsigned long long)cfg.title);
+    if (R_FAILED(nsInitialize())) {
+        say("the console's list of games (ns) can't be read: nothing done\n");
+        message('!', "The console's list of games can't be read", "Nothing was done.", LOGNOTE);
+        goto end;
+    }
+    titles_read();
+    if (!need_save && !need_journal && has(LFS_TITLE) && save_sizes(LFS_TITLE, &need_save, &need_journal))
+        say("the game's save, as its installed copy's control data asks: %llu KB, journal %llu KB\n", (unsigned long long)(need_save >> 10),
+            (unsigned long long)(need_journal >> 10));
+    svcGetInfo(&host, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+    if ((host >> 56) == 0x04 && has(base01(host))) host = base01(host);  // (an enhanced edition: its 01 record)
+    say("titles on the console (with any game card it knows): %d; this program was started over %016llx\n", lfs_n, (unsigned long long)host);
+    // The settings, before anything is moved: unless "don't show this again" was checked (then B held shows them). Whatever keeps
+    // the game from starting (a file missing, no title to run it in place of, the title's save too small) shows them again, with
+    // the reason, checked or not: they can be changed there and + tried again.
+    static Game g;
+    snprintf(g.folder, sizeof g.folder, "%s", LFS_NAME);
+    snprintf(g.name, sizeof g.name, "%s", LFS_DISPLAY);
+    g.title = LFS_TITLE, g.kind = LFS_KIND, g.save = need_save, g.journal = need_journal;
+    screen_mark = 'p';
+    static char reason[700];
+    reason[0] = 0;
+    u64 donor = 0, warned = 0;  // (warned: the donor whose small save was said; + then starts it all the same)
+    char dname[256] = {0};
+    for (;;) {
+        if (cfg.ask || b_held || show || reason[0]) {
+            g.cfg = cfg;
+            screen_open();
+            const int go = settings_screen(&g, 1, reason[0] ? reason : NULL);
+            cfg = g.cfg;
+            say("settings shown%s: %s; slot %d%s\n", reason[0] ? " (it couldn't start)" : b_held && !cfg.ask ? " (B held)" : "",
+                go ? "started" : "left, nothing started", cfg.slot, cfg.ask ? "" : "; not to be shown again");
+            if (!go) {
+                screen_close();
+                nsExit();
+                goto end;
+            }
+            show = 1;  // (shown once: shown again on the next round too, with what happened)
+        }
+        reason[0] = 0;
+        char miss[300];
+        if (game_missing(LFS_NAME, miss, sizeof miss)) {
+            say("not started: %s is missing\n", miss);
+            snprintf(reason, sizeof reason, "Couldn't start: %s isn't on the card. Install the game again (nx2layered.py install), "
+                     "or move its files there.", miss + 5);
+            continue;
+        }
+        donor = pick();
+        if (!donor) {
+            say("no donor: %s\n", why);
+            snprintf(reason, sizeof reason, "Couldn't start: %s", why);
+            continue;
+        }
+        name_of(donor, dname, sizeof dname);
+        if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
+        u64 sz = 0, jn = 0;
+        if (!is_self(donor) && donor != warned && (need_save || need_journal) && save_sizes(donor, &sz, &jn) && (sz < need_save || jn < need_journal)) {
+            warned = donor;
+            say("the donor's save is smaller than the game's: %llu/%llu KB, journal %llu/%llu KB\n", (unsigned long long)(sz >> 10),
+                (unsigned long long)(need_save >> 10), (unsigned long long)(jn >> 10), (unsigned long long)(need_journal >> 10));
+            snprintf(reason, sizeof reason, "Careful: %s's save (%llu KB, journal %llu KB) is smaller than this game's asks for (%llu KB, "
+                     "journal %llu KB). The game saves into it and can't make it larger: saving may fail, or the game may close when "
+                     "it saves. + starts it all the same; or choose another title above.", dname, (unsigned long long)(sz >> 10),
+                     (unsigned long long)(jn >> 10), (unsigned long long)(need_save >> 10), (unsigned long long)(need_journal >> 10));
+            continue;
+        }
+        break;
+    }
+    screen_close();
+    const u64 run = run_id(donor);
+    const int card_out = !usable(donor);  // (its game card isn't in, or it isn't downloaded: it can't be started from here)
+    nsExit();
+    say("the donor: %016llx, %s (runs as %016llx)%s%s\n", (unsigned long long)donor, dname, (unsigned long long)run,
+        is_self(donor) ? " (the game itself)" : "", card_out ? "; its game card isn't in" : "");
+    if (!is_self(donor)) back_up_saves(donor);
+    if (move_in(run) < 0) {
+        message('!', "The game couldn't be put in place", "Its code or files couldn't be moved (the game's files are to be one "
+                "romfs.bin, on an exFAT card). Nothing was started.", LOGNOTE);
+        goto end;
+    }
+    // the game's saves from the card put in the donor's (not when the game is its own donor: its saves are its own)
+    if (!is_self(donor)) {
+        const int swapped = swap_in(donor);
+        FILE *st = fopen(STATE, "w");
+        if (st) {
+            fprintf(st, "%s %016llx %d %016llx %d %d\n", LFS_NAME, (unsigned long long)state_folder, state_kept,
+                    (unsigned long long)folder_of(donor), swapped, cfg.slot);
+            fclose(st);
+        } else if (swapped) {
+            say("saves: the state file can't be written: the swapped saves would not be put back. Open Put back and restore saves\n");
+        }
+    }
+    char body[600];
+    if (card_out) {
+        snprintf(body, sizeof body, "%s is set up in place of %s, which isn't here now. Insert the game card of %s (or download it), "
+                 "then close this title (HOME, then X) and open %s: it starts %s.", LFS_DISPLAY, dname, dname, dname, LFS_DISPLAY);
+        message('!', "Insert the game card", body, "To undo it instead, open Put back and restore saves.");
+        goto end;
+    }
+    // started: the title this was started over, again (its program restarted), or another
+    Result rc;
+    if (folder_of(donor) == folder_of(host)) {
+        rc = appletRestartProgram(NULL, 0);
+        say("the program restarted (the same title): %x\n", rc);
+        if (R_FAILED(rc)) rc = appletRequestLaunchApplication(donor, NULL), say("  asked to start it instead: %x\n", rc);
+    } else {
+        rc = appletRequestLaunchApplication(donor, NULL);
+        say("asked the system to start %016llx: %x\n", (unsigned long long)donor, rc);
+    }
+    if (R_FAILED(rc)) {
+        say("not started: the game stays in the donor's place\n");
+        snprintf(body, sizeof body, "%s is set up in place of %s, which couldn't be started from here. Close this title (HOME, then "
+                 "X) and open %s: it starts %s.", LFS_DISPLAY, dname, dname, LFS_DISPLAY);
+        message('p', "Close this title and open the other", body, "To undo it instead, open Put back and restore saves.");
+        goto end;
+    }
+    say("done: this program ends, the system starts the donor\n");
+    if (log_file) fclose(log_file);
+    svcExitProcess();
+end:
+    if (log_file) fclose(log_file);
+    return 0;
+}

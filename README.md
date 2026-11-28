@@ -1,0 +1,101 @@
+# nx2-layered
+
+Runs a game you own on a **Nintendo Switch 2** in place of a title installed on it, through **kaiHEN's LayeredFS**. The game's own
+code and files are put on the SD card as they are, and the console runs them in place of the installed title (the "donor"): no
+port, nothing relinked or translated. The game runs with its own graphics driver, shaders and all.
+
+> [!CAUTION]
+> **Experimental software. Use it at your own risk.**
+> This runs unofficial code on your console, and **it changes the saves of your installed games** (below). Games can crash or
+> freeze, saved data can be lost or corrupted, files on your SD card can be damaged, and running homebrew at all can have
+> consequences with the console's maker, a ban included. It is provided "as is", with no warranty of any kind. **The authors take
+> no responsibility** for any damage or loss: to your console, your card, your data or your accounts. If that isn't acceptable to
+> you, don't use it.
+
+> [!WARNING]
+> **This moves your installed games' saves around.** The console knows the game as the installed title it runs in place of, so
+> the game can only save into **that title's saves**. To keep the two apart, each time a game starts in a title's place:
+>
+> 1. the title's saves (every user's) are copied to the card, and only if every copy is whole,
+> 2. each one is **emptied** and given the game's own saves from the card (`/nx2/<game>/save-lfs/`, or another of its 9 slots);
+> 3. the next start of any of these programs, or **Put back and restore saves**, copies the game's saves back to the card and
+>    puts the title's own back.
+>
+> A copy of each title's saves is also kept the first time it is used (`/nx2/.donor-saves/<title>/`), and the one before the
+> last as `<user>.prev`. Even so: **back up your saves before you use this** (with a save manager you trust). While a game is in a
+> title's place, don't play that title as itself before putting everything back. Don't delete `/nx2/.layered` or
+> `/nx2/.donor-saves/` by hand.
+
+> [!IMPORTANT]
+> **Use your own backups only.**
+> This project contains no games, no keys and no Nintendo files, and it won't get them for you. It works only with dumps of games
+> you own, made by you from your own console. Nothing leaves your computer or your card. Don't ask for game files here, and don't
+> post them: such issues are closed.
+
+## What you need
+
+- A Switch 2 with **kaiHEN 20261128.1 or later** (its LayeredFS can replace a game's code), and an **exFAT** SD card (a game's
+  files are one file of several GB).
+- On the PC: Python 3, **devkitPro** with **ounce-devkit** (libounce), and for a Switch game's NSP `pycryptodomex` and your
+  console's keys (`~/.switch/prod.keys`); for a Switch 2 game's NUP `zstandard` and `lz4`. `python nx2layered.py setup` says what
+  is missing.
+- An installed title of the right kind to run the game in place of:
+
+| The game | Runs in place of |
+|---|---|
+| A Switch game (it runs in the console's compatibility mode) | another Switch game with no Switch 2 Edition |
+| A native Switch 2 game | another native Switch 2 game |
+| A Switch 2 Edition | another Switch 2 Edition, or a native Switch 2 game when there is none |
+
+## Use
+
+```
+python nx2layered.py make <game.nup | game folder | game.nsp> [--update <update>] [--name <name>] --ftp <console ip:5000>
+```
+
+`make` takes the game's code and files from its dump (with its update built in, if given), builds its program, and with `--sd
+<drive>` or `--ftp <host[:port]>` puts it on the card: `/switch/nx2-layered/<name>.nro` and `/nx2/<name>/` (`exefs/` and
+`romfs.bin`). `install <name>` puts a made game on the card again. Two more programs go with it, in the same folder of the
+homebrew menu:
+
+- **Donor options**: for each game, the title it runs in place of (*Automatic*, *the title it is opened over*, *at random*, or *one
+  title* chosen from those of the right kind), its **save slot** (1 to 9), whether it may run in place of its own installed copy,
+  and whether its program shows its settings before it starts.
+- **Put back and restore saves**: puts back a game left in a title's place, that title's own mods and its own saves, with
+  progress on screen. It can also put a title's saves back the way they were before any game ran in its place (after copying
+  what it has now to `.donor-saves/<title>/before-restore/`; it asks first).
+
+On the console, open the game's program from the homebrew menu (folder **nx2-layered**). Its settings show first: the title it
+runs in place of, the save slot, and **"Don't show this again"** (then it starts at once; hold **B** while opening it to see them
+again). **+** (or the Start button) starts it. If anything keeps it from starting (a file missing, no title of the right kind, a
+title whose save is smaller than the game's asks for), the settings show again with the reason, whatever was checked.
+
+If the title it runs in place of is on a game card that isn't in, everything is set up and a full screen asks for the card:
+insert it, close the title from HOME, and open that game.
+
+## What is experimental about it
+
+- The game runs with the installed title's description (its `main.npdm`, which the console checks and can't be replaced): its
+  permissions, its memory, its main thread. A game that asks for something that title doesn't have may not start.
+- **The title's save is the size that title's own data asks for**, and the game can't make it larger. When it is smaller than the
+  game's, the settings say so (saving may fail, or the game may close when it saves), and the automatic choices prefer a title
+  with a save large enough.
+- Run in place of its **own** installed copy, the game gets that copy's installed update, add-on content and saves, which may not
+  match the version on the card. Allowed by default; Donor options can turn it off.
+- **Add-on content (DLC)** isn't given to a game run this way, unless the title it runs in place of has it installed.
+- That the console starts the chosen title by itself hasn't been tried on every setup: if it doesn't, open that title from HOME.
+
+## If something goes wrong
+
+| File | What it says |
+|---|---|
+| `/nx2/<name>/layered-log.txt` | What the program did the last time it was opened, step by step: what it put back, the titles it found, the one it chose and why, the saves it copied, what it moved, and what it asked the console to start |
+| `/nx2/restore-log.txt` | What Put back and restore saves did |
+| `/kaihen/layeredfs/status.txt` | Written by kaiHEN when a game starts: the folder the last game's code and files were read from |
+
+Send them with a report. A game's files kept by nx2-relink (`/nx2-relink/<name>/`) are offered to be moved to `/nx2/` the first
+time its program (or Donor options) is opened.
+
+## License
+
+MIT (LICENSE). kaiHEN, devkitPro and ounce-devkit are their authors'.

@@ -1,0 +1,336 @@
+// A game's settings on screen, as Donor options shows them and as each direct program shows them before it starts its game:
+// the donor (lfs_donor.h), the chosen title, the save slot, whether the game may replace its own installed copy, and whether the
+// direct program asks at all. Each change is saved at once (/nx2/<game>/donor.cfg). After lfs_core.h, lfs_donor.h and
+// lfs_screen.h; ns open, titles_read() done.
+#pragma once
+#pragma GCC diagnostic ignored "-Wunused-function"  // (each program uses some of these)
+
+typedef struct {
+    char folder[64], name[128];
+    u64 title;
+    int kind;
+    DonorCfg cfg;
+    u64 save, journal;  // (what the game's save asks for: direct.txt's second line, or the build's; 0 0 if not known)
+} Game;
+
+static char screen_mark = 'g';  // (the logo: 'g' in Donor options, 'p' in a direct program)
+static PadState pad;
+static u64 pressed(void) {
+    padUpdate(&pad);
+    return padGetButtonsDown(&pad);
+}
+static void pad_start(void) {
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&pad);
+    padUpdate(&pad);  // (what is held as the program starts isn't taken as pressed)
+}
+
+static char title_names[512][96];
+static const char *title_name(u64 id) {
+    for (int k = 0; k < lfs_n; k++)
+        if (lfs_ids[k] == id) {
+            if (!title_names[k][0]) {
+                char n[256] = {0};
+                name_of(id, n, sizeof n);
+                if (n[0]) snprintf(title_names[k], sizeof title_names[k], "%.95s", n);
+                else snprintf(title_names[k], sizeof title_names[k], "title %016llx", (unsigned long long)id);
+            }
+            return title_names[k];
+        }
+    static char other[40];
+    snprintf(other, sizeof other, "title %016llx (not on this console)", (unsigned long long)id);
+    return other;
+}
+static void mode_text(const Game *g, char *out, size_t size) {
+    switch (g->cfg.mode) {
+    case MODE_CURRENT: snprintf(out, size, "The title it is opened over"); break;
+    case MODE_RANDOM: snprintf(out, size, "At random"); break;
+    case MODE_TITLE: snprintf(out, size, "Always %s", title_name(g->cfg.title)); break;
+    default: snprintf(out, size, "Automatic");
+    }
+}
+
+// ---------------------------------------------------------------- choosing one title
+typedef struct {
+    u64 id;
+    int state;  // 0 installed, 1 its card is in, 2 its card isn't in
+    int self;
+    int small;  // (its save is smaller than the game's asks for)
+} Cand;
+static Cand cands[256];
+static int n_cands;
+static void read_cands(const Game *g) {
+    n_cands = 0;
+    for (int pass = 0; pass < (g->kind == 3 ? 2 : 1); pass++)
+        for (int k = 0; k < lfs_n && n_cands < 256; k++) {
+            const u64 d = lfs_ids[k];
+            if (!listed(d) || !of_kind(g->kind, d, pass == 0)) continue;
+            int dup = 0;
+            for (int j = 0; j < n_cands; j++) dup |= cands[j].id == d;
+            if (dup) continue;
+            cands[n_cands].id = d, cands[n_cands].state = !usable(d) ? 2 : on_card(d) ? 1 : 0;
+            cands[n_cands].self = folder_of(d) == folder_of(g->title);
+            cands[n_cands].small = !cands[n_cands].self && !save_fits(d, g->save, g->journal);
+            n_cands++;
+        }
+}
+static void pick_title(Game *g) {
+    read_cands(g);
+    int at = 0, top = 0;
+    for (int k = 0; k < n_cands; k++)
+        if (cands[k].id == g->cfg.title) at = k;
+    for (;;) {
+        if (!appletMainLoop()) return;
+        const u64 b = pressed();
+        if (b & HidNpadButton_B) return;
+        if (n_cands && (b & HidNpadButton_AnyUp)) at = (at + n_cands - 1) % n_cands;
+        if (n_cands && (b & HidNpadButton_AnyDown)) at = (at + 1) % n_cands;
+        if (n_cands && (b & HidNpadButton_A)) {
+            g->cfg.mode = MODE_TITLE, g->cfg.title = cands[at].id;
+            if (cands[at].self) g->cfg.self = 1;  // (chosen on purpose: allowed)
+            cfg_write(g->folder, &g->cfg);
+            return;
+        }
+        header(screen_mark, "Choose a title", g->name, NULL);
+        text(48, 116, kind_rule(g->kind), 2, C_DIM, 0);
+        if (!n_cands) text_wrap(48, 170, "This console lists no title of that kind. Insert such a game card and start it once from "
+                                "HOME, or install such a game; then it shows here.", 2, C_TEXT, 96, 32);
+        const int rows = 7;
+        if (at < top) top = at;
+        if (at >= top + rows) top = at - rows + 1;
+        int y = 150;
+        for (int k = top; k < n_cands && k < top + rows; k++, y += 64) {
+            const Cand *c = &cands[k];
+            round_box(48, y, W - 96, 56, 12, k == at ? C_CARD_HI : C_CARD);
+            if (k == at) fill(48, y + 10, 6, 36, C_ACCENT);
+            text(72, y + 9, title_name(c->id), 2, C_TEXT, 70);
+            char s[160];
+            snprintf(s, sizeof s, "%s  -  %s%s%s", kind_of_title(c->id), c->small ? "SAVE TOO SMALL  -  " : "",
+                     c->state == 0 ? "installed" : c->state == 1 ? "game card, in" : "not here now: card not in, or not downloaded (it will be asked for)",
+                     c->self ? "  -  the game itself" : "");
+            text(72, y + 32, s, 2, c->state == 2 || c->small ? C_WARN : C_DIM, 0);
+            if (c->id == g->cfg.title && g->cfg.mode == MODE_TITLE) text(W - 160, y + 20, "chosen", 2, C_ACCENT, 0);
+        }
+        if (n_cands > rows) {
+            char s[40];
+            snprintf(s, sizeof s, "%d of %d", at + 1, n_cands);
+            text(W - 48 - text_w(s, 2), 116, s, 2, C_DIM, 0);
+        }
+        footer("A  Choose      B  Back      Up/Down  Move");
+        present();
+    }
+}
+
+// ---------------------------------------------------------------- a game's settings
+static const char *const mode_help[] = {
+    "The title the homebrew menu is opened over, when it is of the right kind (the game itself too, if allowed); else "
+    "another title of that kind that can start now; the game itself last. If none can start, a known game card of the kind is "
+    "set up and asked for.",
+    "Always the title the homebrew menu is opened over. If it isn't of the right kind, a message says so and nothing is moved.",
+    "Any title of the right kind that can start now, picked anew each time the game is started.",
+    "Always the chosen title. If it is on a game card that isn't in, the game is set up in its place all the same and a message "
+    "asks for the card: then close this title and open that one.",
+};
+static const char *const mode_short[] = {"Automatic", "The title it is opened over", "At random", "One title"};
+// whether a slot has a save of any user on the card
+static int slot_used(const Game *g, int slot) {
+    char p[200];
+    slot_dir(p, sizeof p, g->folder, slot);
+    DIR *d = opendir(p);
+    if (!d) return 0;
+    int n = 0;
+    struct dirent *e;
+    while ((e = readdir(d)))
+        if (strlen(e->d_name) == 32) n++;
+    closedir(d);
+    return n;
+}
+// ---------------------------------------------------------------- a game's files: missing, or left in the old folder
+// What a game needs on the card to start: its code's main module and its files, in /nx2/<game>/. The first one missing, or NULL.
+static const char *game_missing(const char *game, char *out, size_t size) {
+    snprintf(out, size, ROOT "/%s/exefs/main", game);
+    if (!exists(out)) return out;
+    snprintf(out, size, ROOT "/%s/romfs.bin", game);
+    if (!exists(out)) return out;
+    return NULL;
+}
+// What of a game an earlier version kept in /nx2-relink/<game>/ (before nx2-layered was its own tool), that /nx2/<game>/ hasn't.
+static const char *const old_items[] = {"exefs", "romfs.bin", "save-lfs", "save-lfs-2", "save-lfs-3", "save-lfs-4", "save-lfs-5",
+                                        "save-lfs-6", "save-lfs-7", "save-lfs-8", "save-lfs-9", "donor.cfg", "direct.txt"};
+static int old_left(const char *game, char *list, size_t size) {
+    int n = 0;
+    if (list) list[0] = 0;
+    for (size_t k = 0; k < sizeof old_items / sizeof *old_items; k++) {
+        char from[300], to[300];
+        snprintf(from, sizeof from, OLD_ROOT "/%s/%s", game, old_items[k]);
+        snprintf(to, sizeof to, ROOT "/%s/%s", game, old_items[k]);
+        if (!exists(from) || exists(to)) continue;
+        if (list && strlen(list) + strlen(old_items[k]) + 3 < size) strcat(list, n ? ", " : ""), strcat(list, old_items[k]);
+        n++;
+    }
+    return n;
+}
+// a game named by a state an earlier version left: its files are in a donor's place, to be put back first
+static int old_busy(const char *game) {
+    FILE *f = fopen(OLD_STATE, "r");
+    if (!f) return 0;
+    char g[64] = {0};
+    const int got = fscanf(f, "%63s", g);
+    fclose(f);
+    return got == 1 && !strcmp(g, game);
+}
+// moved (renamed on the card: nothing copied); how many couldn't be
+static int old_move(const char *game) {
+    char from[300], to[300];
+    mkdir(ROOT, 0777);
+    snprintf(to, sizeof to, ROOT "/%s", game);
+    mkdir(to, 0777);
+    int bad = 0;
+    for (size_t k = 0; k < sizeof old_items / sizeof *old_items; k++) {
+        snprintf(from, sizeof from, OLD_ROOT "/%s/%s", game, old_items[k]);
+        snprintf(to, sizeof to, ROOT "/%s/%s", game, old_items[k]);
+        if (!exists(from) || exists(to)) continue;
+        if (rename(from, to)) say("%s not moved to %s\n", from, to), bad++;
+        else say("%s moved to %s\n", from, to);
+    }
+    return bad;
+}
+// A yes or no on a full screen: A yes, B no.
+static int ask_yes(char mark_, const char *title, const char *body, const char *note, const char *yes, const char *no) {
+    for (;;) {
+        if (!appletMainLoop()) return 0;
+        const u64 b = pressed();
+        if (b & HidNpadButton_A) return 1;
+        if (b & (HidNpadButton_B | HidNpadButton_Plus)) return 0;
+        header(mark_, title, "nx2-layered - games started through kaiHEN's LayeredFS", NULL);
+        round_box(96, 140, W - 192, 400, 18, C_CARD);
+        int y = text_wrap(136, 170, body, 2, C_TEXT, 84, 32);
+        if (note) text_wrap(136, y + 20, note, 2, C_WARN, 84, 32);
+        char f[160];
+        snprintf(f, sizeof f, "A  %s      B  %s", yes, no);
+        footer(f);
+        present();
+    }
+}
+
+// The screen. starting: a direct program's, before it starts the game (+, or A on Start, start it; B leaves); else Donor
+// options' (B goes back). Returns 1 if the game is to be started.
+enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_ASK, ROW_START };
+static int settings_screen(Game *g, int starting, const char *reason) {
+    const int rows = starting ? 6 : 5;
+    int at = starting ? ROW_START : 0;
+    const char *saved = NULL;
+    u64 saved_at = 0;
+    int used[10] = {0};
+    for (int k = 1; k <= 9; k++) used[k] = slot_used(g, k);
+    static char missing[300];
+    int blocked = reason != NULL;  // (why it didn't start, or Start pressed with a file missing: said in the box, in yellow)
+    for (;;) {
+        if (!appletMainLoop()) return 0;
+        const u64 b = pressed();
+        if (b & (starting ? HidNpadButton_B : (HidNpadButton_B | HidNpadButton_Plus))) return 0;
+        if (b & HidNpadButton_AnyUp) at = (at + rows - 1) % rows;
+        if (b & HidNpadButton_AnyDown) at = (at + 1) % rows;
+        if (starting && ((b & HidNpadButton_Plus) || (at == ROW_START && (b & HidNpadButton_A)))) {
+            if (!game_missing(g->folder, missing, sizeof missing)) return 1;
+            blocked = 1, at = ROW_START, reason = NULL;
+            say("not started: %s is missing\n", missing);
+        }
+        const int left = (b & HidNpadButton_AnyLeft) != 0;
+        const int right = (b & HidNpadButton_AnyRight) != 0 || ((b & HidNpadButton_A) && at != ROW_TITLE);
+        DonorCfg was = g->cfg;
+        if (at == ROW_MODE && (left || right)) {
+            g->cfg.mode = (g->cfg.mode + (left ? 3 : 1)) % 4;
+            if (g->cfg.mode == MODE_TITLE && !g->cfg.title) {
+                pick_title(g);
+                if (g->cfg.mode != MODE_TITLE) g->cfg.mode = was.mode;
+            }
+        } else if (at == ROW_TITLE && (b & HidNpadButton_A)) {
+            pick_title(g);
+        } else if (at == ROW_SLOT && (left || right)) {
+            g->cfg.slot = (g->cfg.slot - 1 + (left ? 8 : 1)) % 9 + 1;
+        } else if (at == ROW_SELF && (left || right)) {
+            g->cfg.self = !g->cfg.self;
+        } else if (at == ROW_ASK && (left || right)) {
+            g->cfg.ask = !g->cfg.ask;
+        }
+        if (memcmp(&was, &g->cfg, sizeof was)) {
+            saved = cfg_write(g->folder, &g->cfg) ? "NOT saved: the card can't be written" : "Saved";
+            saved_at = now_ms();
+        }
+        char sub[200];
+        if (starting) {
+            snprintf(sub, sizeof sub, "%s, through kaiHEN's LayeredFS", kind_name(g->kind));
+            header('p', g->name, sub, NULL);
+        } else {
+            snprintf(sub, sizeof sub, "%s  -  %s", g->name, kind_name(g->kind));
+            header('g', "Donor options", sub, NULL);
+        }
+        text(48, 112, kind_rule(g->kind), 2, C_DIM, 0);
+        const char *labels[6] = {"Runs in place of", "The chosen title", "Save slot", "May run in place of itself", "Don't show this again", ""};
+        char values[6][128];
+        snprintf(values[ROW_MODE], sizeof values[0], "< %s >", mode_short[g->cfg.mode]);
+        snprintf(values[ROW_TITLE], sizeof values[0], "%s", g->cfg.title ? title_name(g->cfg.title) : "none yet (A: choose)");
+        snprintf(values[ROW_SLOT], sizeof values[0], "< Slot %d - %s >", g->cfg.slot, used[g->cfg.slot] ? "has a save" : "empty");
+        snprintf(values[ROW_SELF], sizeof values[0], "< %s >", g->cfg.self ? "Yes" : "No");
+        values[ROW_ASK][0] = values[ROW_START][0] = 0;
+        int y = 140;
+        for (int k = 0; k < rows; k++, y += 60) {
+            if (k == ROW_START) {  // (the button: the accent's colour, its frame brighter when it has the focus)
+                if (k == at) round_box(44, y - 4, W - 88, 60, 14, C_TEXT);
+                round_box(48, y, W - 96, 52, 12, C_ACCENT);
+                char st[120];
+                snprintf(st, sizeof st, "Start  %s", g->name);
+                text_mid(W / 2, y + 12, st, 3, C_BG);
+                continue;
+            }
+            const int dim = k == ROW_TITLE && g->cfg.mode != MODE_TITLE;
+            round_box(48, y, W - 96, 52, 12, k == at ? C_CARD_HI : C_CARD);
+            if (k == at) fill(48, y + 9, 6, 34, C_ACCENT);
+            if (k == ROW_ASK) {
+                text(72, y + 7, labels[k], 2, C_TEXT, 0);
+                text(72, y + 29, "If checked, it starts at once next time. Hold B while opening it to see this again.", 2, C_DIM, 0);
+                const int bx = W - 72 - 30, by = y + 11;
+                round_box(bx, by, 30, 30, 6, g->cfg.ask ? C_LINE : C_ACCENT);
+                if (g->cfg.ask) round_box(bx + 3, by + 3, 24, 24, 4, k == at ? C_CARD_HI : C_CARD);
+                else text(bx + 9, by + 6, "v", 2, C_BG, 0);
+                continue;
+            }
+            text(72, y + 17, labels[k], 2, dim ? C_DIM : C_TEXT, 0);
+            const int vx = W - 72 - text_w(values[k], 2);
+            text(vx > 460 ? vx : 460, y + 17, values[k], 2, dim ? C_DIM : C_ACCENT, 62);
+        }
+        // what the highlighted row means (or, once Start was pressed with a file missing, which one)
+        round_box(48, y + 4, W - 96, H - 60 - (y + 4) - 12, 12, blocked ? C_WARN_BG : C_BAR);
+        static char help[600];
+        if (blocked && reason) snprintf(help, sizeof help, "%s", reason);
+        else if (blocked)
+            snprintf(help, sizeof help, "Can't start: %s isn't on the card. Install the game again (nx2layered.py install), or move its "
+                     "files there, and open this again.", missing + 5);
+        else if (at == ROW_MODE) snprintf(help, sizeof help, "%s", mode_help[g->cfg.mode]);
+        else if (at == ROW_TITLE)
+            snprintf(help, sizeof help, "Used when \"Runs in place of\" is \"One title\". A lists the titles of the kind this game "
+                     "takes: installed, and the game cards the console knows (in or not).");
+        else if (at == ROW_SLOT)
+            snprintf(help, sizeof help, "Which of nine saves on the card the game uses, for each user (/nx2/%s/save-lfs is slot 1, "
+                     "save-lfs-2 to save-lfs-9 the others). Each keeps its own progress; an empty one starts the game anew. When the "
+                     "game runs in place of itself, it uses its own saves instead.", g->folder);
+        else if (at == ROW_SELF)
+            snprintf(help, sizeof help, "Yes (the default): the game may run in place of its own installed copy. Run so, it gets that "
+                     "copy's installed update, add-on content and saves, which may not match the version on the card (colours or "
+                     "files can come out wrong). No: only other titles.");
+        else if (at == ROW_ASK)
+            snprintf(help, sizeof help, "Checked: opening this game's program starts the game at once, with these settings. To see "
+                     "this screen again, hold B while opening it; Donor options can uncheck it too.");
+        else
+            snprintf(help, sizeof help, "Starts the game with these settings: its code and files are put in place of the chosen title, "
+                     "its saves (the slot above) in that title's, and the title is started.");
+        text_wrap(72, y + 18, help, 2, blocked ? C_WARN : C_TEXT, 92, 28);
+        if (starting)
+            footer(at == ROW_TITLE ? "+  Start      A  Choose a title      B  Exit"
+                                   : "+  Start      Left/Right  Change      B  Exit      Up/Down  Move");
+        else footer(at == ROW_TITLE ? "A  Choose a title      B  Back" : "Left/Right  Change      B  Back      Up/Down  Move");
+        if (saved && now_ms() - saved_at < 2500) text(W - 48 - text_w(saved, 2), H - 40, saved, 2, saved[0] == 'S' ? C_OK : C_BAD, 0);
+        present();
+    }
+}

@@ -1,0 +1,172 @@
+// Which titles a direct program's game can run in place of (its "donor"), and what Donor options chose for it. Shared by the
+// direct programs (launcher.c) and Donor options (options.c). After lfs_core.h; ns is opened around all of this by the program.
+//
+// A game's kind, given at its build (tools/layered.py), and the rule of the donors it takes:
+//   1 a game for the earlier console, run in the compatibility mode: only a title of the same kind (a 01 id with no 04 beside it);
+//   2 a native game (a 04 id): only a native title;
+//   3 an enhanced edition (a 01 id that runs as 04): an enhanced edition, or a native title as the fallback.
+//
+// Each game's choice is /nx2/<game>/donor.cfg, lines of key=value (a missing file or key: the default):
+//   mode=auto     the title the homebrew menu was started over when it fits, else another that fits, the game itself last
+//   mode=current  only the title the homebrew menu was started over
+//   mode=random   any title that fits and can start now
+//   mode=title    the one title in title=<16 hex digits>
+//   self=1        the game may run in place of its own installed copy (0: never)
+//   slot=1        which of nine saves on the card the game uses (1 to 9: save-lfs, save-lfs-2 ... save-lfs-9; lfs_core.h)
+//   ask=1         the direct program shows its settings before it starts the game (0: it starts it at once; B held shows them)
+// /nx2/<game>/direct.txt says which game the folder's direct program is: "<title id> <kind> <name>" (written by
+// tools/layered.py install and by the program each time it starts), for Donor options to list it.
+#pragma once
+#pragma GCC diagnostic ignored "-Wunused-function"  // (each program uses some of these)
+
+enum { MODE_AUTO, MODE_CURRENT, MODE_RANDOM, MODE_TITLE };
+typedef struct {
+    int mode, self, slot, ask;
+    u64 title;
+} DonorCfg;
+
+static void cfg_read(const char *game, DonorCfg *c) {
+    c->mode = MODE_AUTO, c->self = 1, c->title = 0, c->slot = 1, c->ask = 1;
+    char p[256], line[128];
+    snprintf(p, sizeof p, "sdmc:/nx2/%s/donor.cfg", game);
+    FILE *f = fopen(p, "r");
+    if (!f) return;
+    while (fgets(line, sizeof line, f)) {
+        char *v = strchr(line, '=');
+        if (!v) continue;
+        *v++ = 0;
+        v[strcspn(v, "\r\n ")] = 0;
+        if (!strcmp(line, "mode"))
+            c->mode = !strcmp(v, "current") ? MODE_CURRENT : !strcmp(v, "random") ? MODE_RANDOM : !strcmp(v, "title") ? MODE_TITLE : MODE_AUTO;
+        else if (!strcmp(line, "self")) c->self = atoi(v) != 0;
+        else if (!strcmp(line, "title")) c->title = strtoull(v, NULL, 16);
+        else if (!strcmp(line, "slot")) c->slot = atoi(v);
+        else if (!strcmp(line, "ask")) c->ask = atoi(v) != 0;
+    }
+    fclose(f);
+    if (c->mode == MODE_TITLE && !c->title) c->mode = MODE_AUTO;
+    if (c->slot < 1 || c->slot > 9) c->slot = 1;
+}
+static int cfg_write(const char *game, const DonorCfg *c) {
+    static const char *const modes[] = {"auto", "current", "random", "title"};
+    char p[256];
+    snprintf(p, sizeof p, "sdmc:/nx2/%s/donor.cfg", game);
+    FILE *f = fopen(p, "w");
+    if (!f) return -1;
+    fprintf(f, "mode=%s\nself=%d\nslot=%d\nask=%d\n", modes[c->mode], c->self, c->slot, c->ask);
+    if (c->title) fprintf(f, "title=%016llx\n", (unsigned long long)c->title);
+    return fclose(f) ? -1 : 0;
+}
+
+// the console's titles (with any game card's it knows)
+static u64 lfs_ids[512];
+static int lfs_n;
+static int titles_read(void) {
+    lfs_n = 0;
+    NsApplicationRecord rec[64];
+    for (s32 offset = 0; lfs_n < 512;) {
+        s32 got = 0;
+        if (R_FAILED(nsListApplicationRecord(rec, 64, offset, &got)) || got <= 0) break;
+        for (s32 k = 0; k < got && lfs_n < 512; k++) lfs_ids[lfs_n++] = rec[k].application_id;
+        offset += got;
+    }
+    return lfs_n;
+}
+
+// Where a title's game is: on the console (built-in memory or the SD card), on a game card, or neither (a game card's title stays
+// in the console's list after its card is taken out, and an archived title stays there too). Each is a content meta status.
+// (Asked first only "is it a game card's?": with its card out, a card's title answered no, was taken as installed, and the
+// system was asked to start a game that wasn't there, which closed the title under the homebrew menu; 2026-11-28.)
+static int lfs_where(u64 id, int *storages) {  // (1 installed, 2 on a game card, 0 neither; storages: what the status said)
+    NsApplicationContentMetaStatus st[16];
+    s32 n = 0;
+    int got = 0;
+    *storages = 0;
+    if (R_FAILED(nsListApplicationContentMetaStatus(id, 0, st, 16, &n))) return 0;
+    for (s32 k = 0; k < n; k++) {
+        if (st[k].meta_type != NcmContentMetaType_Application) continue;
+        *storages = *storages * 16 + (st[k].storageID & 15);
+        if (st[k].storageID == NcmStorageId_BuiltInUser || st[k].storageID == NcmStorageId_SdCard) got = 1;
+        else if (st[k].storageID == NcmStorageId_GameCard && !got) got = 2;
+    }
+    return got;
+}
+static int on_card(u64 id) {
+    int s;
+    return lfs_where(id, &s) == 2;
+}
+// can start now: installed on the console, or on a game card whose card is in: its control data read from the content itself
+// (StorageOnly), which can't be done without the card. Asked once per title.
+static u64 asked_ids[64];
+static int asked_ok[64], asked_n;
+static int usable(u64 id) {
+    for (int k = 0; k < asked_n; k++)
+        if (asked_ids[k] == id) return asked_ok[k];
+    int storages = 0;
+    const int where = lfs_where(id, &storages);
+    const int ok = where == 1 || (where == 2 && control_of(id, NsApplicationControlSource_StorageOnly));
+    if (asked_n < 64) asked_ids[asked_n] = id, asked_ok[asked_n++] = ok;
+    say("  %016llx: %s (storage %x)\n", (unsigned long long)id,
+        where == 1 ? "installed" : where == 2 ? (ok ? "on its game card, which is in" : "on its game card, which isn't in")
+                                              : "can't start now: its game card isn't in, or it isn't downloaded", storages);
+    return ok;
+}
+
+static u64 base01(u64 id) { return (id & 0x00FFFFFFFFFFFFFFull) | 0x0100000000000000ull; }
+static u64 base04(u64 id) { return (id & 0x00FFFFFFFFFFFFFFull) | 0x0400000000000000ull; }
+static int has(u64 id) {
+    for (int k = 0; k < lfs_n; k++)
+        if (folder_of(lfs_ids[k]) == folder_of(id)) return 1;
+    return 0;
+}
+// The program id a title runs with, which names its kaiHEN folder: an enhanced edition (a 01 id with its 04 beside it) runs as 04.
+static u64 run_id(u64 id) { return (id >> 56) == 0x01 && has(base04(id)) ? base04(id) : id; }
+static int is_compat(u64 d) { return (d >> 56) == 0x01 && !has(base04(d)); }
+static int is_edition(u64 d) { return ((d >> 56) == 0x01 && has(base04(d))) || ((d >> 56) == 0x04 && has(base01(d))); }
+static int is_native(u64 d) { return (d >> 56) == 0x04 && !has(base01(d)); }  // (a native game: not an enhanced edition's 04)
+// The kind of title a donor of a game of this kind is. An enhanced edition's game takes an enhanced edition first and a native
+// title second: `prefer` is 1 on the first pass, 0 on the second (on which either is taken).
+static int of_kind(int kind, u64 d, int prefer) {
+    if (kind == 1) return is_compat(d);
+    if (kind == 2) return is_native(d);
+    if (kind == 3) return prefer ? is_edition(d) : (is_native(d) || is_edition(d));
+    return 0;
+}
+// a title's own kind, as the options show it
+static const char *kind_of_title(u64 d) {
+    return is_edition(d) ? "enhanced edition" : is_native(d) ? "native" : is_compat(d) ? "compatibility mode" : "?";
+}
+static const char *kind_name(int kind) {
+    return kind == 1 ? "a compatibility-mode game" : kind == 2 ? "a native game" : kind == 3 ? "an enhanced edition" : "a game";
+}
+static const char *kind_rule(int kind) {
+    return kind == 1   ? "Runs in place of a compatibility-mode title only."
+           : kind == 2 ? "Runs in place of a native title only."
+                       : "Runs in place of an enhanced edition, or of a native title when there is none.";
+}
+// Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): kept out at the user's request. Its 01
+// and 04 ids alike.
+static const u64 never_donors[] = {0x0100c3601518c000ull};
+static int never_donor(u64 d) {
+    for (size_t k = 0; k < sizeof never_donors / sizeof *never_donors; k++)
+        if ((never_donors[k] & 0x00FFFFFFFFFFF000ull) == (d & 0x00FFFFFFFFFFF000ull)) return 1;
+    return 0;
+}
+// One title per game in the list: an enhanced edition is listed by its 01 record, not by its 04 beside it as well. Never one of
+// never_donors.
+static int listed(u64 d) { return !((d >> 56) == 0x04 && has(base01(d))) && !never_donor(d); }
+
+// The size of a user's save, and of its journal, that a title's control data asks for (the system makes the save so): 0 if it
+// can't be read. A game run in a title's place saves into that title's save, and can't make it larger.
+static int save_sizes(u64 id, u64 *size, u64 *journal) {
+    *size = *journal = 0;
+    if (!control_of(id, NsApplicationControlSource_CacheOnly) && !control_of(id, NsApplicationControlSource_Storage)) return 0;
+    *size = ctl->nacp.user_account_save_data_size, *journal = ctl->nacp.user_account_save_data_journal_size;
+    return 1;
+}
+// whether a title's save is as large as a game asks (need, jneed: 0 0 when the game's isn't known: then it is taken as large enough)
+static int save_fits(u64 id, u64 need, u64 jneed) {
+    u64 s, j;
+    if ((!need && !jneed) || !save_sizes(id, &s, &j)) return 1;
+    return s >= need && j >= jneed;
+}
