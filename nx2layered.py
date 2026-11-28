@@ -2,6 +2,7 @@
 EXPERIMENTAL. Nothing of the game is changed: its own code and files are put on the card as they are, with a small program that
 has kaiHEN serve them in place of an installed title (the "donor") and starts that title.
 
+  python nx2layered.py                             the window (all of what follows, in one place)
   python nx2layered.py setup                       what this needs, and whether it is installed
   python nx2layered.py make <dump> [options]       the game's code and files from its dump, and its program (out/<name>.nro)
   python nx2layered.py install <name> --sd <drive> | --ftp <host[:port]> [--ttx <host>] [--no-romfs]
@@ -151,7 +152,10 @@ def cmd_tools(args):
 def main():
     a = sys.argv[1:]
     cmds = {'setup': cmd_setup, 'make': cmd_make, 'install': cmd_install, 'tools': cmd_tools}
-    if not a or a[0] not in cmds:
+    if not a or a[0] == 'gui':  # (nothing after it: the window, tools/gui_layered.py)
+        import gui_layered
+        return gui_layered.main()
+    if a[0] not in cmds:
         sys.exit(__doc__)
     cmds[a[0]](a[1:])
 

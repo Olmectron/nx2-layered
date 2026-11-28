@@ -49,6 +49,13 @@ port, nothing relinked or translated. The game runs with its own graphics driver
 
 ## Use
 
+**`python nx2layered.py`** opens a window: choose the game's dump (and its update, if you have it), the card (over FTP, or the
+card in the PC), and press **Make and install**.
+
+<p align="center"><img src="docs/window.png" alt="The nx2-layered window: the game, the card, and Make and install" width="680"></p>
+
+The same from the command line:
+
 ```
 python nx2layered.py make <game.nup | game folder | game.nsp> [--update <update>] [--name <name>] --ftp <console ip:5000>
 ```

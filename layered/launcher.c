@@ -135,9 +135,16 @@ static void message(char mark_, const char *title, const char *body, const char 
         padUpdate(&pad);
         if (padGetButtonsDown(&pad) & (HidNpadButton_Plus | HidNpadButton_B)) break;
         header(mark_, LFS_DISPLAY, "nx2-layered - started through kaiHEN's LayeredFS", NULL);
-        round_box(96, 150, W - 192, 340, 18, mark_ == '!' ? C_WARN_BG : C_CARD);
+        round_box(96, 150, W - 192, 440, 18, mark_ == '!' ? C_WARN_BG : C_CARD);
         text_mid(W / 2, 186, title, 3, mark_ == '!' ? C_WARN : C_TEXT);
-        int y = text_wrap(140, 250, body, 2, C_TEXT, 82, 32);
+        int y = 250;
+        for (const char *line = body; *line;) {  // (one paragraph per line of the body: the steps one under another)
+            const char *end = strchr(line, '\n');
+            char part[400];
+            snprintf(part, sizeof part, "%.*s", (int)(end ? end - line : (long)strlen(line)), line);
+            y = text_wrap(140, y, part, 2, C_TEXT, 82, 32) + 10;
+            line = end ? end + 1 : line + strlen(line);
+        }
         if (body2) text_wrap(140, y + 20, body2, 2, C_DIM, 82, 32);
         footer("+  Back to the homebrew menu");
         present();
@@ -460,11 +467,14 @@ int main(int argc, char **argv) {
             say("saves: the state file can't be written: the swapped saves would not be put back. Open Put back and restore saves\n");
         }
     }
-    char body[600];
+    char body[1200];
     if (card_out) {
-        snprintf(body, sizeof body, "%s is set up in place of %s, which isn't here now. Insert the game card of %s (or download it), "
-                 "then close this title (HOME, then X) and open %s: it starts %s.", LFS_DISPLAY, dname, dname, dname, LFS_DISPLAY);
-        message('!', "Insert the game card", body, "To undo it instead, open Put back and restore saves.");
+        // (in this order: a card taken out or put in while the title under the homebrew menu runs closes it with an error)
+        snprintf(body, sizeof body, "%s is set up in place of %s, which isn't here now. In this order:\n"
+                 "1.  Close this title: press + here, then HOME, then X. Don't take any game card out before it is closed.\n"
+                 "2.  Insert the game card of %s (or download it, if it isn't a card's).\n"
+                 "3.  Start %s from HOME: it starts %s.", LFS_DISPLAY, dname, dname, dname, LFS_DISPLAY);
+        message('!', "Close this, then insert the game card", body, "To undo it instead, open Put back and restore saves.");
         goto end;
     }
     // started: the title this was started over, again (its program restarted), or another
@@ -479,8 +489,9 @@ int main(int argc, char **argv) {
     }
     if (R_FAILED(rc)) {
         say("not started: the game stays in the donor's place\n");
-        snprintf(body, sizeof body, "%s is set up in place of %s, which couldn't be started from here. Close this title (HOME, then "
-                 "X) and open %s: it starts %s.", LFS_DISPLAY, dname, dname, LFS_DISPLAY);
+        snprintf(body, sizeof body, "%s is set up in place of %s, which couldn't be started from here. In this order:\n"
+                 "1.  Close this title: press + here, then HOME, then X.\n"
+                 "2.  Start %s from HOME: it starts %s.", LFS_DISPLAY, dname, dname, LFS_DISPLAY);
         message('p', "Close this title and open the other", body, "To undo it instead, open Put back and restore saves.");
         goto end;
     }
