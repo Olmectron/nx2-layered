@@ -21,7 +21,7 @@ BG, CARD, INK, SOFT, LINE = '#F3F4F8', '#FFFFFF', '#1F2330', '#667085', '#E3E6EE
 PRIMARY, PRIMARY_DARK, PRIMARY_SOFT = '#00897B', '#00695C', '#E0F2F1'
 GOOD, BAD, WARN, WARN_BG = '#2E7D32', '#C62828', '#8A5300', '#FFF4DC'
 RISK, RISK_LINE, RISK_BG = '#B3261E', '#EBA9A4', '#FDF1F0'
-GAMES = [('Game (NUP or NSP)', '*.nup *.nsp'), ('All files', '*.*')]
+GAMES = [('Game (NUP, NSP or XCI)', '*.nup *.nsp *.xci'), ('All files', '*.*')]
 SETTINGS = os.path.expanduser('~/.nx2-layered.json')
 
 
@@ -81,11 +81,20 @@ class App:
         self.notice(body, RISK, RISK_BG, RISK_LINE, '⚠  Experimental: it moves your installed games\' saves around.',
                     'Back up your saves first. Use your own dumps only. Read the README.')
 
-        c = self.card(body, 1, 'The game', 'a Switch 2 game\'s NUP or folder, or a Switch game\'s NSP')
+        c = self.card(body, 1, 'The game', 'a Switch 2 game\'s NUP or folder, or a Switch game\'s NSP or XCI')
         self.game = tk.StringVar(value=saved.get('game', ''))
         self.update = tk.StringVar(value=saved.get('update', ''))
         self.name = tk.StringVar()
         self.row_file(c, 'Dump', self.game, lambda: self.pick(self.game, folder_too=True))
+        # (a game card with more than one game: which of them; the list is filled when such a dump is chosen)
+        self.which = tk.StringVar()
+        self.which_row = tk.Frame(c, bg=CARD)
+        tk.Label(self.which_row, text='Which game', bg=CARD, fg=INK, width=18, anchor='w').pack(side='left')
+        self.which_box = ttk.Combobox(self.which_row, textvariable=self.which, width=52, state='readonly')
+        self.which_box.pack(side='left')
+        tk.Label(self.which_row, text='this dump has more than one', bg=CARD, fg=SOFT, font=(FONT, 9)).pack(side='left', padx=8)
+        self.game.trace_add('write', lambda *_: self.root.after(300, self.list_games))
+        self.listed_for = None
         self.row_file(c, 'Update (optional)', self.update, lambda: self.pick(self.update))
         row = tk.Frame(c, bg=CARD)
         row.pack(fill='x', pady=3)
@@ -93,7 +102,7 @@ class App:
         ttk.Entry(row, textvariable=self.name, width=26).pack(side='left')
         tk.Label(row, text='its folder on the card: /nx2/<name>/', bg=CARD, fg=SOFT, font=(FONT, 9)).pack(side='left', padx=8)
         self.keys = tk.StringVar(value=saved.get('keys', nl.default_keys() or ''))
-        self.row_file(c, 'Keys (NSP only)', self.keys, lambda: self.pick(self.keys, types=[('prod.keys', '*.keys'), ('All files', '*.*')]))
+        self.row_file(c, 'Keys (NSP or XCI)', self.keys, lambda: self.pick(self.keys, types=[('prod.keys', '*.keys'), ('All files', '*.*')]))
 
         c = self.card(body, 2, 'The card', 'exFAT; kaiHEN 20261128.1 or later on the console')
         self.how = tk.StringVar(value=saved.get('how', 'ftp'))
@@ -160,6 +169,8 @@ class App:
     def row_file(self, parent, label, var, browse):
         row = tk.Frame(parent, bg=CARD)
         row.pack(fill='x', pady=3)
+        if not hasattr(self, 'which_anchor'):
+            self.which_anchor = row  # (the first one, the dump's: the list of a card's games goes under it)
         tk.Label(row, text=label, bg=CARD, fg=INK, width=18, anchor='w').pack(side='left')
         ttk.Entry(row, textvariable=var).pack(side='left', fill='x', expand=True)
         ttk.Button(row, text='Browse…', style='Soft.TButton', command=browse).pack(side='left', padx=(8, 0))
@@ -170,6 +181,29 @@ class App:
             p = filedialog.askdirectory(title='Or the game\'s unpacked folder')
         if p:
             var.set(p)
+
+    def list_games(self):
+        """The games of the chosen dump, when it is an NSP or XCI with more than one (read in the background)."""
+        game = self.game.get().strip()
+        if game == self.listed_for:
+            return
+        self.listed_for = game
+        self.which_row.pack_forget()
+        self.which.set('')
+        if not (os.path.isfile(game) and game.lower().endswith(('.nsp', '.xci'))):
+            return
+        keys = self.keys.get().strip()
+
+        def work():
+            r = subprocess.run([sys.executable, f'{ROOT}/tools/nsp.py', game] + (['--keys', keys] if keys else []), capture_output=True,
+                               text=True, encoding='utf-8', errors='replace', creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            found = []
+            for line in r.stdout.splitlines():
+                parts = line.split(None, 1)
+                if len(parts) == 2 and len(parts[0]) == 16 and all(ch in '0123456789abcdef' for ch in parts[0]) and not parts[1].startswith(('Program', 'Meta')):
+                    found.append(f'{parts[0]}  {parts[1].rsplit("(", 1)[0].strip()}')
+            self.q.put(('games', game, found))
+        threading.Thread(target=work, daemon=True).start()
 
     def say(self, text, tag=None):
         self.log.insert('end', text, tag)
@@ -202,8 +236,10 @@ class App:
             cmd += ['--update', self.update.get().strip()]
         if self.name.get().strip():
             cmd += ['--name', self.name.get().strip()]
-        if game.lower().endswith('.nsp') and self.keys.get().strip():
+        if game.lower().endswith(('.nsp', '.xci')) and self.keys.get().strip():
             cmd += ['--keys', self.keys.get().strip()]
+        if self.which.get().strip():
+            cmd += ['--program', self.which.get().split()[0]]
         self.keep()
         self.start(cmd)
 
@@ -235,6 +271,13 @@ class App:
         try:
             while True:
                 item = self.q.get_nowait()
+                if isinstance(item, tuple) and item[0] == 'games':
+                    if item[1] == self.game.get().strip() and len(item[2]) > 1:
+                        self.which_box.configure(values=item[2])
+                        self.which.set(item[2][0])
+                        self.which_row.pack(fill='x', pady=3, after=self.which_anchor)
+                        self.say(f'This dump has {len(item[2])} games: choose which in "Which game".\n')
+                    continue
                 if isinstance(item, tuple):
                     ok = item[1] == 0
                     self.proc = None

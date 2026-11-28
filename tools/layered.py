@@ -191,7 +191,7 @@ def install(name, sd, ftp, ttx, romfs):
             ok = os.path.getsize(to) == os.path.getsize(src)
         else:
             f = open(src, 'rb')
-            ok = container.send(f, os.path.getsize(src), to, lambda: None)
+            ok = container.send(f, os.path.getsize(src), to, lambda _=None: None)  # (FTP calls it with each block sent)
     print('done' if ok else 'the game\'s files did NOT arrive right')
 
 

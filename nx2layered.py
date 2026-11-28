@@ -10,11 +10,14 @@ has kaiHEN serve them in place of an installed title (the "donor") and starts th
   python nx2layered.py tools [--sd <drive> | --ftp <host[:port]>]
                                                    build (and put on the card) only Donor options and Put back and restore saves
 
-  <dump>: a Switch 2 game's NUP or its unpacked folder, or a Switch game's NSP (opened with your console's keys).
+  <dump>: a Switch 2 game's NUP or its unpacked folder, or a Switch game's NSP or game card dump (XCI), opened with your
+  console's keys.
   make's options:
       --name <name>          its folder on the card, /nx2/<name>/ (else from the dump's file name)
       --update <file>        its update (NUP or NSP), built in: the game runs as updated whatever the console has installed
-      --keys <prod.keys>     your console's keys, for an NSP (else ~/.switch/prod.keys)
+      --keys <prod.keys>     your console's keys, for an NSP or XCI (else ~/.switch/prod.keys)
+      --program <title id>   which game, when the dump has more than one (a collection's game card: `make` lists them).
+                             A game's update on the same card is built in.
       --title, --version, --author, --icon <picture>   what the homebrew menu shows (else the game's own)
       --sd <drive> | --ftp <host[:port]> [--ttx <host>] [--no-romfs]   put it on the card when made (install's options)
 
@@ -66,6 +69,16 @@ def title_of(game):
     return re.split(r'[\[\(]', os.path.splitext(base)[0] if os.path.isfile(game) else base)[0].strip() or 'game'
 
 
+def program_name(game, program, keys):
+    """One game's name, of the games on a card: what its control data says, else its title id."""
+    r = subprocess.run([PY, f'{ROOT}/tools/nsp.py', game] + (['--keys', keys] if keys else []), capture_output=True, text=True)
+    for line in r.stdout.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and re.fullmatch(r'[0-9a-fA-F]{16}', parts[0]) and int(parts[0], 16) & ~0xFFF == int(program, 16) & ~0xFFF:
+            return parts[1].rsplit('(', 1)[0].strip() or program
+    return program
+
+
 def default_keys():
     k = os.path.expanduser('~/.switch/prod.keys')
     return k if os.path.isfile(k) else None
@@ -96,7 +109,7 @@ def cmd_setup(args):
 
 
 def cmd_make(args):
-    update, keys, name = take(args, '--update'), take(args, '--keys'), take(args, '--name')
+    update, keys, name, program = take(args, '--update'), take(args, '--keys'), take(args, '--name'), take(args, '--program')
     shown = [(k, take(args, k)) for k in ('--title', '--version', '--icon', '--author')]
     sd, ftp, ttx = take(args, '--sd'), take(args, '--ftp'), take(args, '--ttx')
     no_romfs = flag(args, '--no-romfs')
@@ -113,6 +126,8 @@ def cmd_make(args):
         sys.exit(1)
     if not two and not (keys or default_keys()):
         sys.exit('A Switch game\'s NSP is opened with your console\'s keys: prod.keys at ~/.switch/prod.keys, or given with --keys.')
+    if program and not name and not two:  # (one game of several on a card: named after it, not after the card)
+        name = program_name(game, program, keys)
     name = slug(name or title_of(game))
     work = f'{ROOT}/build/{name}_nsp'
     steps = 3 if (sd or ftp) else 2
@@ -121,6 +136,7 @@ def cmd_make(args):
         run([PY, f'{ROOT}/tools/game2.py', 'port', game, work] + (['--update', update] if update else []))
     else:
         run([PY, f'{ROOT}/tools/nsp.py', game, work] + ([] if no_romfs else ['--romfs']) + (['--update', update] if update else []) +
+            (['--program', program] if program else []) +
             (['--keys', keys] if keys else []))
     print(f'[2/{steps}] {name}: its program')
     run([PY, f'{ROOT}/tools/layered.py', 'make', name] + [x for k, v in shown if v for x in (k, v)])

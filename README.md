@@ -36,7 +36,7 @@ port, nothing relinked or translated. The game runs with its own graphics driver
 
 - A Switch 2 with **kaiHEN 20261128.1 or later** (its LayeredFS can replace a game's code), and an **exFAT** SD card (a game's
   files are one file of several GB).
-- On the PC: Python 3, **devkitPro** with **ounce-devkit** (libounce), and for a Switch game's NSP `pycryptodomex` and your
+- On the PC: Python 3, **devkitPro** with **ounce-devkit** (libounce), and for a Switch game's NSP or game card dump (XCI) `pycryptodomex` and your
   console's keys (`~/.switch/prod.keys`); for a Switch 2 game's NUP `zstandard` and `lz4`. `python nx2layered.py setup` says what
   is missing.
 - An installed title of the right kind to run the game in place of:
@@ -57,8 +57,11 @@ card in the PC), and press **Make and install**.
 The same from the command line:
 
 ```
-python nx2layered.py make <game.nup | game folder | game.nsp> [--update <update>] [--name <name>] --ftp <console ip:5000>
+python nx2layered.py make <game.nup | game folder | game.nsp | game.xci> [--update <update>] [--name <name>] --ftp <console ip:5000>
 ```
+
+A game card's dump (XCI) with more than one game (a collection) is listed by `make`; choose one with `--program <title id>`, or
+in the window's "Which game". A game's update on the same card is built in.
 
 `make` takes the game's code and files from its dump (with its update built in, if given), builds its program, and with `--sd
 <drive>` or `--ftp <host[:port]>` puts it on the card: `/switch/nx2-layered/<name>.nro` and `/nx2/<name>/` (`exefs/` and

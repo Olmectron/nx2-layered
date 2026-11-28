@@ -1,4 +1,4 @@
-"""A game's NSP opened with the console's own keys: its ExeFS (main, sdk, subsdk0.., main.npdm) for tools/build.py, and its RomFS.
+"""A game's NSP (or a game card's XCI) opened with the console's own keys: its ExeFS (main, sdk, subsdk0.., main.npdm) for tools/build.py, and its RomFS.
 
   python tools/nsp.py <game.nsp>                         what it holds
   python tools/nsp.py <game.nsp> <out folder> [--romfs]  the ExeFS into <out>/exefs (and the RomFS into <out>/romfs.bin); and
@@ -8,6 +8,11 @@
       --update <update.nsp>  the game as its update leaves it: the update's ExeFS (an update brings all of it), and the game's
                              RomFS with the update's patch over it, as one image
       --keys <prod.keys>     default: ~/.switch/prod.keys, then ~/.3ds-nx/prod.keys
+      --program <title id>   which game, when the dump has more than one (a collection's game card): without it, they are
+                             listed, each with its name, and nothing is written
+
+A game card's dump (.xci) is read as an NSP is: its NCAs are in the card's "secure" partition, and their keys are in their own
+key area (no ticket).
 
 The keys are your console's (Lockpick_RCM writes prod.keys); none is in this project, and the tool never prints one. It reads
 games as they are dumped: a title key from the NSP's own ticket (a common one), or the NCA's key area; and an update's patch
@@ -79,6 +84,32 @@ def pfs0(read, size):
         end = table.index(b'\0', n * 24 + name)
         out[table[n * 24 + name:end].decode('utf-8')] = (data + off, sz)
     return out
+
+
+def hfs0(read, base):
+    """The files of an HFS0 (a game card's partitions): {name: (offset, size)}, offsets from the dump's start."""
+    head = read(base, 0x10)
+    if head[:4] != b'HFS0':
+        raise ValueError(f'not an HFS0 (magic {head[:4]!r})')
+    n, strsz = struct.unpack_from('<II', head, 4)
+    entries, strs = read(base + 0x10, n * 0x40), read(base + 0x10 + n * 0x40, strsz)
+    data = base + 0x10 + n * 0x40 + strsz
+    out = {}
+    for k in range(n):
+        off, size, at = struct.unpack_from('<QQI', entries, k * 0x40)
+        out[strs[at:strs.index(b'\0', at)].decode('utf-8', 'replace')] = (data + off, size)
+    return out
+
+
+def xci_files(read):
+    """A game card's dump (XCI): the files of its "secure" partition, where its NCAs are."""
+    if read(0x100, 4) != b'HEAD':
+        raise ValueError('not a game card\'s dump (no HEAD at 0x100)')
+    root, = struct.unpack_from('<Q', read(0x130, 8), 0)
+    parts = hfs0(read, root)
+    if 'secure' not in parts:
+        raise ValueError(f'no "secure" partition (it has {", ".join(parts)})')
+    return hfs0(read, parts['secure'][0])
 
 
 def xts_decrypt(key, data, sector, sector_size=0x200):
@@ -365,14 +396,26 @@ def write_romfs(nca, sec, path, said=('extract', '')):
     return size, check_romfs(path)
 
 
-def open_nsp(path, keys):
-    """What an NSP holds, said; its program NCA (or None) and the file, left open."""
+def nacp_name(nca):
+    """A control NCA's game name (the first language that has one), or ''."""
+    try:
+        sec = next(s for s in nca.sections if s['fs'] == 0 and 'data_off' in s)
+        nacp = romfs_root(nca.read(sec, 0, sec['data_size'])).get('control.nacp', b'')
+    except (StopIteration, ValueError, struct.error):
+        return ''
+    return next((n for n in (nacp[k * 0x300:k * 0x300 + 0x200].split(b'\0')[0].decode('utf-8', 'replace') for k in range(16)) if n), '')
+
+
+def open_nsp(path, keys, want=None):
+    """What an NSP (or an XCI) holds, said; its program NCA (or None) and the file, left open. A dump of more than one game (a
+    collection's game card) has a program NCA for each: `want` (a title id) says which; without it, f.programs lists them."""
     f = Opened(path, 'rb')
 
     def raw(off, n):
         f.seek(off)
         return f.read(n)
-    files = pfs0(raw, os.path.getsize(path))
+    xci = path.lower().endswith(('.xci', '.xcz')) or raw(0x100, 4) == b'HEAD'
+    files = xci_files(raw) if xci else pfs0(raw, os.path.getsize(path))
     title_keys = {}
     for name, (off, size) in files.items():
         if name.endswith('.tik'):
@@ -382,7 +425,7 @@ def open_nsp(path, keys):
                 title_keys[t[0x2A0:0x2B0]] = t[0x180:0x190]
             else:
                 print(f"{name}: a ticket tied to one console, or of a kind this tool doesn't read")
-    program, data = None, []
+    program, data, programs, controls = None, [], {}, {}
     for name, (off, size) in sorted(files.items()):
         if not name.endswith('.nca'):
             print(f'  {name}: {size} bytes')
@@ -396,13 +439,33 @@ def open_nsp(path, keys):
         parts = ', '.join(('RomFS' if s['fs'] == 0 else 'PFS0') + f' {s.get("data_size", 0) >> 10} KB' + (' (a patch)' if 'tables' in s else '')
                           for s in nca.sections)
         print(f'  {name}: {kind}, title {nca.program_id:016x}, {size >> 10} KB: {parts}' + (f' ({nca.why})' if nca.why else ''))
-        if nca.content_type == 0 and (program is None or size > program.size):
-            program = nca
+        if nca.content_type == 0:
+            programs.setdefault(nca.program_id, []).append(nca)
         if nca.content_type in (4, 5):
             data.append(nca)
         if nca.content_type == 2:
-            f.control = nca
+            controls[nca.program_id] = nca
     f.data = data  # (an add-on content's NCAs)
+    # A game's program, or its update's over it: a game card can carry a game's update too, a second program NCA of the same
+    # title whose RomFS is a patch ("BKTR") over the game's, as an update given with --update is.
+    def one(t):
+        ncas = programs[t]
+        bases = [n for n in ncas if not any('tables' in sec for sec in n.sections)]
+        patches = [n for n in ncas if any('tables' in sec for sec in n.sections)]
+        if patches and bases:
+            patch = max(patches, key=lambda n: n.size)
+            patch.under = next(((bases[0], sec) for sec in bases[0].sections if sec['fs'] == 0), None)
+            print(f'  {t:016x}: its update is in this dump too: the update\'s program, over the game\'s files')
+            return patch
+        return max(ncas, key=lambda n: n.size)
+    f.programs = {t: (max(n.size for n in ncas), nacp_name(controls[t]) if t in controls else '') for t, ncas in programs.items()}
+    if want is not None:
+        t = next((t for t in programs if (t & ~0xFFF) == (want & ~0xFFF)), None)
+        program = one(t) if t is not None else None
+        f.control = next((c for c_t, c in controls.items() if (c_t & ~0xFFF) == (want & ~0xFFF)), None)
+    elif programs:
+        t = max(programs, key=lambda t: max(n.size for n in programs[t]))
+        program, f.control = one(t), controls.get(t, next(iter(controls.values()), None))
     return program, f
 
 
@@ -424,8 +487,22 @@ def main():
         i = args.index('--update')
         update = args[i + 1]
         del args[i:i + 2]
+    want = None
+    if '--program' in args:
+        i = args.index('--program')
+        want = int(args[i + 1], 16)
+        del args[i:i + 2]
     path, out = args[0], (args[1] if len(args) > 1 else None)
-    program, f = open_nsp(path, keys)
+    program, f = open_nsp(path, keys, want)
+    if len(f.programs) > 1:
+        print(f'{len(f.programs)} games in this dump:')
+        for t, (size, name) in sorted(f.programs.items()):
+            print(f'  {t:016x}  {name or "(no name)"}  ({size >> 20} MB)')
+        if want is None:
+            sys.exit('More than one game is in this dump: choose one with --program <title id>.')
+        if program is None:
+            sys.exit(f'{want:016x} isn\'t one of them.')
+        print(f'the one chosen: {want:016x}')
     control, title_id = f.control, (program.program_id if program else 0)
     if update:
         print(f'the update, {update}:')
