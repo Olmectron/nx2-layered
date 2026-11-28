@@ -117,11 +117,11 @@ def probe(name):
         sys.exit(f'{name}: no spare subsdk slot for the probe (it has subsdk0..subsdk9)')
     cflags, _ = B.target_flags('switch2')
     obj = f'{ROOT}/build/{name}_lfs/probe.o'
-    B.run([B.GCC, '-c', '-O2', '-Wall', '-fPIC', '-ffreestanding', '-fno-asynchronous-unwind-tables', *B.ARCH, *cflags,
+    B.run([B.GCC, '-c', '-O2', '-Wall', '-fPIC', '-ffreestanding', '-fvisibility=hidden', '-fno-asynchronous-unwind-tables', *B.ARCH, *cflags,
            f'-DLFS_PROBE_NAME="{name}"', f'{ROOT}/layered/probe.c', '-o', obj])
     elf = f'{ROOT}/build/{name}_lfs/probe.elf'
     B.run([B.GCC, *B.ARCH, '-shared', '-nostartfiles', '-Wl,-init=lfs_probe_init', '-T', f'{B.DKP}/libnx/switch.ld', '-Wl,-z,text', '-Wl,-z,now',
-           '-Wl,--hash-style=sysv', '-Wl,--build-id=sha1', '-o', elf, obj, f'{ROOT}/guest/crt.s', f'-L{B.DKP}/libounce/lib', '-lnx'])
+           '-Wl,--hash-style=sysv', '-Wl,--build-id=sha1', '-Wl,--exclude-libs,ALL', '-o', elf, obj, f'{ROOT}/guest/crt.s', f'-L{B.DKP}/libounce/lib', '-lnx'])
     B.run([f'{B.DKP}/tools/bin/elf2nso', elf, f'{lfs}/{slot}'])
     stub = f'{lfs}/{slot}.stub'
     if os.path.isfile(stub):

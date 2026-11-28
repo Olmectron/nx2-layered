@@ -91,6 +91,9 @@ static void scan(void) {
         if (st_got != 3 && st_got != 5 && st_got != 6) st_got = -1;
         if (st_got == 3) st_donor = st_folder, st_saves = 0;
     }
+    if (flow_busy())
+        add(0, 4, "nx2-flow has a game in a title's place", "Open nx2-flow to put it back (it does when it starts); its saves aren't "
+            "touched from here.");
     if (st_got < 0) add(0, 3, "The state file can't be read", "It is left as it is (.layered). Nothing of it can be put back from here.");
     else if (st_got) {
         char donor[128];
@@ -480,6 +483,8 @@ int main(int argc, char **argv) {
             appletEndBlockingHomeButton();
             for (int k = 0; k < n_items; k++) ok &= items[k].st != 3;
             did = 1;
+        } else if ((b & HidNpadButton_X) && n_originals && flow_busy()) {
+            say("first saves: not while nx2-flow has a game in place\n");  // (the title's saves may be that game's now)
         } else if ((b & HidNpadButton_X) && n_originals) {
             const int k = pick_original();
             if (k < 0) continue;

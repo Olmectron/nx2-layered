@@ -198,15 +198,45 @@ static int listed(u64 d) { return !((d >> 56) == 0x04 && has(base01(d))) && !nev
 
 // The size of a user's save, and of its journal, that a title's control data asks for (the system makes the save so): 0 if it
 // can't be read. A game run in a title's place saves into that title's save, and can't make it larger.
-static int save_sizes(u64 id, u64 *size, u64 *journal) {
+static int nacp_save_sizes(u64 id, u64 *size, u64 *journal) {
     *size = *journal = 0;
     if (!control_of(id, NsApplicationControlSource_CacheOnly) && !control_of(id, NsApplicationControlSource_Storage)) return 0;
     *size = ctl->nacp.user_account_save_data_size, *journal = ctl->nacp.user_account_save_data_journal_size;
     return 1;
 }
-// whether a title's save is as large as a game asks (need, jneed: 0 0 when the game's isn't known: then it is taken as large enough)
+// A title's save as it is now: the smallest of its users' (read from each save's own data: one may have been enlarged); a title
+// with no save yet, as its control data asks (the system makes a new one so).
+static int save_sizes(u64 id, u64 *size, u64 *journal) {
+    static FsSaveDataInfo users[16];
+    const int n = donor_saves(id, users, 16);
+    u64 s = ~0ull, j = ~0ull;
+    int got = 0;
+    for (int k = 0; k < n; k++) {
+        FsSaveDataExtraData x;
+        memset(&x, 0, sizeof x);
+        if (R_FAILED(fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(&x, sizeof x, FsSaveDataSpaceId_User, users[k].save_data_id)) || !x.data_size)
+            continue;
+        if ((u64)x.data_size < s) s = (u64)x.data_size;
+        if ((u64)x.journal_size < j) j = (u64)x.journal_size;
+        got = 1;
+    }
+    if (got) {
+        *size = s, *journal = j;
+        return 1;
+    }
+    return nacp_save_sizes(id, size, journal);
+}
+// whether a title's save is as large as a game asks (need, jneed: 0 0 when the game's isn't known: then it is taken as large
+// enough). Asked once per title (fits_forget after a save is enlarged).
+static u64 fit_ids[64];
+static int fit_ok[64], fit_n;
+static void fits_forget(void) { fit_n = 0; }
 static int save_fits(u64 id, u64 need, u64 jneed) {
+    if (!need && !jneed) return 1;
+    for (int k = 0; k < fit_n; k++)
+        if (fit_ids[k] == id) return fit_ok[k];
     u64 s, j;
-    if ((!need && !jneed) || !save_sizes(id, &s, &j)) return 1;
-    return s >= need && j >= jneed;
+    const int ok = !save_sizes(id, &s, &j) || (s >= need && j >= jneed);
+    if (fit_n < 64) fit_ids[fit_n] = id, fit_ok[fit_n++] = ok;
+    return ok;
 }

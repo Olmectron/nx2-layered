@@ -354,6 +354,12 @@ int main(int argc, char **argv) {
                 "more is done. Open Put back and restore saves (in the homebrew menu), then this again.", LOGNOTE);
         goto end;
     }
+    if (flow_busy()) {
+        say("nx2-flow has a game in a title's place (" FLOW_STATE "): nothing is done\n");
+        message('!', "nx2-flow has a game in place", "nx2-flow has a game in a title's place, with that title's saves swapped. "
+                "Open nx2-flow first (it puts its game back when it starts), then open this again.", LOGNOTE);
+        goto end;
+    }
     // this game's files, kept by an earlier version in /nx2-relink/<name>/: moved here (/nx2/<name>/) if the user says so. Only
     // this game's: Donor options looks at every game's.
     int show = 0;
@@ -384,7 +390,7 @@ int main(int argc, char **argv) {
         goto end;
     }
     titles_read();
-    if (!need_save && !need_journal && has(LFS_TITLE) && save_sizes(LFS_TITLE, &need_save, &need_journal))
+    if (!need_save && !need_journal && has(LFS_TITLE) && nacp_save_sizes(LFS_TITLE, &need_save, &need_journal))
         say("the game's save, as its installed copy's control data asks: %llu KB, journal %llu KB\n", (unsigned long long)(need_save >> 10),
             (unsigned long long)(need_journal >> 10));
     svcGetInfo(&host, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
@@ -436,12 +442,12 @@ int main(int argc, char **argv) {
         if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
         u64 sz = 0, jn = 0;
         if (!is_self(donor) && donor != warned && (need_save || need_journal) && save_sizes(donor, &sz, &jn) && (sz < need_save || jn < need_journal)) {
-            warned = donor;
+            warned = donor, enlarge_target = donor;
             say("the donor's save is smaller than the game's: %llu/%llu KB, journal %llu/%llu KB\n", (unsigned long long)(sz >> 10),
                 (unsigned long long)(need_save >> 10), (unsigned long long)(jn >> 10), (unsigned long long)(need_journal >> 10));
             snprintf(reason, sizeof reason, "Careful: %s's save (%llu KB, journal %llu KB) is smaller than this game's asks for (%llu KB, "
                      "journal %llu KB). The game saves into it and can't make it larger: saving may fail, or the game may close when "
-                     "it saves. + starts it all the same; or choose another title above.", dname, (unsigned long long)(sz >> 10),
+                     "it saves. Y enlarges it (it asks first); + starts it all the same; or choose another title above.", dname, (unsigned long long)(sz >> 10),
                      (unsigned long long)(jn >> 10), (unsigned long long)(need_save >> 10), (unsigned long long)(need_journal >> 10));
             continue;
         }

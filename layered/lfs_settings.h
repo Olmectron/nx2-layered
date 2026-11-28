@@ -13,7 +13,8 @@ typedef struct {
     u64 save, journal;  // (what the game's save asks for: direct.txt's second line, or the build's; 0 0 if not known)
 } Game;
 
-static char screen_mark = 'g';  // (the logo: 'g' in Donor options, 'p' in a direct program)
+static char screen_mark = 'g';
+static int enlarge_now(u64 donor, u64 need, u64 jneed, char *out, size_t size);  // (below: a title's save made larger)  // (the logo: 'g' in Donor options, 'p' in a direct program)
 static PadState pad;
 static u64 pressed(void) {
     padUpdate(&pad);
@@ -85,6 +86,11 @@ static void pick_title(Game *g) {
         if (b & HidNpadButton_B) return;
         if (n_cands && (b & HidNpadButton_AnyUp)) at = (at + n_cands - 1) % n_cands;
         if (n_cands && (b & HidNpadButton_AnyDown)) at = (at + 1) % n_cands;
+        if (n_cands && (b & HidNpadButton_Y) && cands[at].small) {
+            static char done[600];
+            enlarge_now(cands[at].id, g->save, g->journal, done, sizeof done);
+            cands[at].small = !save_fits(cands[at].id, g->save, g->journal);
+        }
         if (n_cands && (b & HidNpadButton_A)) {
             g->cfg.mode = MODE_TITLE, g->cfg.title = cands[at].id;
             if (cands[at].self) g->cfg.self = 1;  // (chosen on purpose: allowed)
@@ -116,9 +122,103 @@ static void pick_title(Game *g) {
             snprintf(s, sizeof s, "%d of %d", at + 1, n_cands);
             text(W - 48 - text_w(s, 2), 116, s, 2, C_DIM, 0);
         }
-        footer("A  Choose      B  Back      Up/Down  Move");
+        footer(n_cands && cands[at].small ? "A  Choose      Y  Enlarge its save      B  Back      Up/Down  Move"
+                                          : "A  Choose      B  Back      Up/Down  Move");
         present();
     }
+}
+
+// ---------------------------------------------------------------- a title's save made larger (Y, where it is too small)
+// The title's save of each user, copied to the card first (.donor-saves/<title>/before-enlarge/<user>/; a copy that isn't whole
+// leaves that user's save as it is), then made as large as the game asks (data and journal; never smaller: fsp-srv
+// ExtendSaveDataFileSystem, tried on the console with a title's save, 2026-11-28). A user with no save of the title yet gets one
+// when the game first saves, of the title's own size. What happened goes in `out`; returns how many couldn't be.
+static u64 enlarge_target;  // (a title to offer it for, set by the direct program when it warned of it)
+static int enlarge_saves(u64 donor, u64 need, u64 jneed, char *out, size_t size) {
+    static FsSaveDataInfo users[16];
+    const int n = donor_saves(donor, users, 16);
+    need = (need + 0x3fff) & ~0x3fffull, jneed = (jneed + 0x3fff) & ~0x3fffull;
+    char top[160];
+    snprintf(top, sizeof top, ROOT "/.donor-saves/%016llx", (unsigned long long)folder_of(donor));
+    mkdir(ROOT, 0777), mkdir(ROOT "/.donor-saves", 0777), mkdir(top, 0777);
+    strcat(top, "/before-enlarge");
+    mkdir(top, 0777);
+    int done = 0, bad = 0, already = 0;
+    for (int k = 0; k < n; k++) {
+        FsSaveDataExtraData x;
+        memset(&x, 0, sizeof x);
+        if (R_FAILED(fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(&x, sizeof x, FsSaveDataSpaceId_User, users[k].save_data_id)) || !x.data_size) {
+            say("enlarge: a user's save sizes can't be read: left as it is\n"), bad++;
+            continue;
+        }
+        const u64 d = (u64)x.data_size > need ? (u64)x.data_size : need, j = (u64)x.journal_size > jneed ? (u64)x.journal_size : jneed;
+        if (d == (u64)x.data_size && j == (u64)x.journal_size) {
+            already++;
+            continue;
+        }
+        char copy[256];
+        user_dir(copy, sizeof copy, top, &users[k]);
+        rm_tree(copy);
+        FsFileSystem fs;
+        copy_errors = 0;
+        if (R_FAILED(open_save(&users[k], 0, &fs))) copy_errors++;
+        else copy_dir(&fs, "/", copy, 0), fsFsClose(&fs);
+        if (copy_errors) {
+            say("enlarge: a user's save couldn't be copied whole first: left as it is\n"), bad++;
+            continue;
+        }
+        const Result rc = fsExtendSaveDataFileSystem(FsSaveDataSpaceId_User, users[k].save_data_id, (s64)d, (s64)j);
+        FsSaveDataExtraData y;
+        memset(&y, 0, sizeof y);
+        fsReadSaveDataFileSystemExtraDataBySaveDataSpaceId(&y, sizeof y, FsSaveDataSpaceId_User, users[k].save_data_id);
+        say("enlarge %016llx: %lld/%lld KB -> %lld/%lld KB: %x (now %lld/%lld KB)\n", (unsigned long long)donor, (long long)(x.data_size >> 10),
+            (long long)(x.journal_size >> 10), (long long)(d >> 10), (long long)(j >> 10), rc, (long long)(y.data_size >> 10), (long long)(y.journal_size >> 10));
+        if (R_FAILED(rc) || (u64)y.data_size < d || (u64)y.journal_size < j) bad++;
+        else done++;
+    }
+    fits_forget();
+    snprintf(out, size, "%s save: %d user(s) enlarged to %llu KB (journal %llu KB)%s%s. %s", title_name(donor), done,
+             (unsigned long long)(need >> 10), (unsigned long long)(jneed >> 10), already ? ", the others were large enough" : "",
+             bad ? "; SOME COULDN'T BE (see the log)" : "", done ? "The copies taken first are in /nx2/.donor-saves/<title>/before-enlarge/." : "");
+    return bad;
+}
+// The question first, in red: what it does, what can go wrong, and whether the user really agrees. X yes (not A, so a press meant
+// for something else doesn't say yes), B no.
+static int enlarge_asked(u64 donor, u64 need, u64 jneed) {
+    u64 s = 0, j = 0;
+    save_sizes(donor, &s, &j);
+    for (;;) {
+        if (!appletMainLoop()) return 0;
+        const u64 b = pressed();
+        if (b & (HidNpadButton_B | HidNpadButton_Plus)) return 0;
+        if (b & HidNpadButton_X) return 1;
+        header('!', "Enlarge a title's save?", title_name(donor), NULL);
+        round_box(92, 124, W - 184, 496, 18, C_BAD);
+        round_box(96, 128, W - 192, 488, 16, rgb(60, 16, 18));
+        text_mid(W / 2, 150, "IMPORTANT: READ THIS BEFORE YOU SAY YES", 3, C_BAD);
+        char t[700];
+        snprintf(t, sizeof t, "The save of each user of %s goes from %llu KB (journal %llu KB) to %llu KB (journal %llu KB), as the game "
+                 "asks.", title_name(donor), (unsigned long long)(s >> 10), (unsigned long long)(j >> 10), (unsigned long long)(need >> 10),
+                 (unsigned long long)(jneed >> 10));
+        int y = text_wrap(132, 200, t, 2, C_TEXT, 84, 30) + 14;
+        y = text_wrap(132, y, "This writes to the console's own save system, and it can't be undone: a save can't be made smaller again. "
+                      "If it goes wrong (the console turned off, the card taken out, an error), that title's save can be damaged or "
+                      "lost, and in the worst case the console's storage of saves. It was tried on a few saves only. A copy of each save "
+                      "is made to the card first, but nothing more protects them.", 2, rgb(255, 190, 190), 84, 30) + 14;
+        text_wrap(132, y, "Do you really agree to this, at your own risk?", 2, C_TEXT, 84, 30);
+        footer("X  Yes, I understand the risk: enlarge it      B  No");
+        present();
+    }
+}
+static int enlarge_now(u64 donor, u64 need, u64 jneed, char *out, size_t size) {
+    if (!enlarge_asked(donor, need, jneed)) return -1;
+    header('!', "Enlarging the save...", title_name(donor), NULL);
+    text_mid(W / 2, 340, "Copying each save to the card, then enlarging it. Don't turn the console off.", 2, C_WARN);
+    present();
+    appletBeginBlockingHomeButton(0);
+    const int bad = enlarge_saves(donor, need, jneed, out, size);
+    appletEndBlockingHomeButton();
+    return bad;
 }
 
 // ---------------------------------------------------------------- a game's settings
@@ -236,6 +336,16 @@ static int settings_screen(Game *g, int starting, const char *reason) {
             blocked = 1, at = ROW_START, reason = NULL;
             say("not started: %s is missing\n", missing);
         }
+        // (a title whose save is too small: the one the direct program warned of, or the chosen one)
+        const u64 small = enlarge_target ? enlarge_target
+                          : g->cfg.mode == MODE_TITLE && g->cfg.title && !save_fits(g->cfg.title, g->save, g->journal) ? g->cfg.title : 0;
+        if (small && (b & HidNpadButton_Y)) {
+            static char done[600];
+            if (enlarge_now(small, g->save, g->journal, done, sizeof done) >= 0) {
+                reason = done, blocked = 1, at = starting ? ROW_START : at;
+                if (save_fits(small, g->save, g->journal)) enlarge_target = 0;
+            }
+        }
         const int left = (b & HidNpadButton_AnyLeft) != 0;
         const int right = (b & HidNpadButton_AnyRight) != 0 || ((b & HidNpadButton_A) && at != ROW_TITLE);
         DonorCfg was = g->cfg;
@@ -329,9 +439,13 @@ static int settings_screen(Game *g, int starting, const char *reason) {
                      "its saves (the slot above) in that title's, and the title is started.");
         text_wrap(72, y + 18, help, 2, blocked ? C_WARN : C_TEXT, 92, 28);
         if (starting)
-            footer(at == ROW_TITLE ? "+  Start      A  Choose a title      B  Exit"
-                                   : "+  Start      Left/Right  Change      B  Exit      Up/Down  Move");
-        else footer(at == ROW_TITLE ? "A  Choose a title      B  Back" : "Left/Right  Change      B  Back      Up/Down  Move");
+            footer(small ? (at == ROW_TITLE ? "+  Start      A  Choose a title      Y  Enlarge its save      B  Exit"
+                                            : "+  Start      Y  Enlarge the title's save      Left/Right  Change      B  Exit")
+                   : at == ROW_TITLE ? "+  Start      A  Choose a title      B  Exit"
+                                     : "+  Start      Left/Right  Change      B  Exit      Up/Down  Move");
+        else footer(small ? (at == ROW_TITLE ? "A  Choose a title      Y  Enlarge its save      B  Back"
+                                             : "Y  Enlarge the chosen title's save      Left/Right  Change      B  Back")
+                    : at == ROW_TITLE ? "A  Choose a title      B  Back" : "Left/Right  Change      B  Back      Up/Down  Move");
         if (saved && now_ms() - saved_at < 2500) text(W - 48 - text_w(saved, 2), H - 40, saved, 2, saved[0] == 'S' ? C_OK : C_BAD, 0);
         present();
     }

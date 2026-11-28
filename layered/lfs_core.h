@@ -100,6 +100,11 @@ static int put_back(void) {
     return a < 0 || b < 0 ? -1 : 0;
 }
 static int state_left(void) { return exists(STATE) || exists(OLD_STATE); }
+// nx2-flow (another program) starts games the same way and keeps its own state: while it has a game in a title's place, that
+// title's saves are the game's, swapped in by nx2-flow. Nothing here moves or copies anything then (a copy of them would be taken
+// as the title's own); nx2-flow puts its state back when it starts.
+#define FLOW_STATE "sdmc:/nx2-flow/.layered"
+static int flow_busy(void) { return exists(FLOW_STATE); }
 
 static NsApplicationControlData *ctl;
 static const size_t ctl_size = 0x4000 + (4u << 20);  // (a Switch 2 title's is larger than a Switch's: runtime/control.c)
