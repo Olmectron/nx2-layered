@@ -29,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\',
 sys.path.insert(0, f'{ROOT}/tools')
 import devkit as B  # noqa: E402  (the compiler and its flags)
 
-VERSION = '0.1.0'  # (nx2-layered's: its programs show it)
+VERSION = '0.1.1'  # (nx2-layered's: its programs show it)
 MODULES = ['rtld', 'main'] + [f'subsdk{k}' for k in range(10)] + ['sdk']
 
 
@@ -118,7 +118,7 @@ def probe(name):
     cflags, _ = B.target_flags('switch2')
     obj = f'{ROOT}/build/{name}_lfs/probe.o'
     B.run([B.GCC, '-c', '-O2', '-Wall', '-fPIC', '-ffreestanding', '-fvisibility=hidden', '-fno-asynchronous-unwind-tables', *B.ARCH, *cflags,
-           f'-DLFS_PROBE_NAME="{name}"', f'{ROOT}/layered/probe.c', '-o', obj])
+           f'-DLFS_PROBE_NAME="{name}"'] + (['-DLFS_PROBE_SLEEP'] if os.environ.get('LFS_PROBE_SLEEP') else []) + [f'{ROOT}/layered/probe.c', '-o', obj])
     elf = f'{ROOT}/build/{name}_lfs/probe.elf'
     B.run([B.GCC, *B.ARCH, '-shared', '-nostartfiles', '-Wl,-init=lfs_probe_init', '-T', f'{B.DKP}/libnx/switch.ld', '-Wl,-z,text', '-Wl,-z,now',
            '-Wl,--hash-style=sysv', '-Wl,--build-id=sha1', '-Wl,--exclude-libs,ALL', '-o', elf, obj, f'{ROOT}/guest/crt.s', f'-L{B.DKP}/libounce/lib', '-lnx'])
