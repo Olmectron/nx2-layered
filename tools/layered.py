@@ -197,7 +197,10 @@ def install(name, sd, ftp, ttx, romfs):
 
 # The two programs that go with the direct programs, in /switch/nx2-layered/ too: Put back and restore saves (layered/restore.c)
 # and Donor options (layered/options.c). Each is the same for every game; `install` sends both with a game.
-TOOLS = {'nx2-layered-restore': ('restore.c', 'Put back and restore saves', 'r'), 'nx2-layered-options': ('options.c', 'Donor options', 'g')}
+# (their titles begin with "(": the homebrew menu sorts by title, and that comes before digits and letters, so the two are always
+# first in the folder. A name beginning with "." would hide them: the menu skips such files)
+TOOLS = {'nx2-layered-restore': ('restore.c', '(nx2-layered) Put back and restore saves', 'r'),
+         'nx2-layered-options': ('options.c', '(nx2-layered) Donor options', 'g')}
 
 
 def tool_icon(to, what):
