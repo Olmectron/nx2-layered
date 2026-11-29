@@ -261,6 +261,12 @@ static int put_orphan(const Item *i) {
     if (is_dir(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.bin", at), snprintf(to, sizeof to, "%s/%s/romfs.bin", i->root, i->game);
     if (exists(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/%s/romfs.whole", i->root, i->game);  // (its mark)
+    if (exists(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/%s/romfs.layer.bin", i->root, i->game);
+    if (exists(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs", at), snprintf(to, sizeof to, "%s/%s/romfs", i->root, i->game);  // (its loose files)
+    if (is_dir(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     rmdir(at);  // (only if it is empty now)
     snprintf(from, sizeof from, "%s.kept", at);
     if (!bad && exists(from) && !exists(at) && rename(from, at)) say("  %s not put back as %s\n", from, at), bad = 1;

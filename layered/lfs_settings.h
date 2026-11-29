@@ -138,6 +138,9 @@ static void pick_title(Game *g) {
 // ExtendSaveDataFileSystem, tried on the console with a title's save, 2026-11-28). A user with no save of the title yet gets one
 // when the game first saves, of the title's own size. What happened goes in `out`; returns how many couldn't be.
 static u64 enlarge_target;  // (a title to offer it for, set by the direct program when it warned of it)
+// (how the game's save size is known, set by the direct program: 0 from control data, 1 taken from its saves on the card, 2 not
+// known at all; shown with Start)
+static int lfs_save_note;
 static int enlarge_saves(u64 donor, u64 need, u64 jneed, char *out, size_t size) {
     static FsSaveDataInfo users[16];
     const int n = donor_saves(donor, users, 16);
@@ -201,9 +204,12 @@ static int enlarge_asked(u64 donor, u64 need, u64 jneed) {
         round_box(96, 128, W - 192, 488, 16, rgb(60, 16, 18));
         text_mid(W / 2, 150, "IMPORTANT: READ THIS BEFORE YOU SAY YES", 3, C_BAD);
         char t[700];
-        snprintf(t, sizeof t, "The save of each user of %s goes from %llu KB (journal %llu KB) to %llu KB (journal %llu KB), as the game "
-                 "asks.", title_name(donor), (unsigned long long)(s >> 10), (unsigned long long)(j >> 10), (unsigned long long)(need >> 10),
-                 (unsigned long long)(jneed >> 10));
+        snprintf(t, sizeof t, "The save of each user of %s goes from %llu KB (journal %llu KB) to %llu KB (journal %llu KB), %s",
+                 title_name(donor), (unsigned long long)(s >> 10), (unsigned long long)(j >> 10), (unsigned long long)(need >> 10),
+                 (unsigned long long)(jneed >> 10),
+                 lfs_save_note == 1 ? "as taken from the game's saves on the card (its dump says nothing of it)."
+                 : lfs_save_note == 2 ? "a size most games fit in: this game's own isn't known, so it may need more, or less."
+                 : "as the game asks.");
         int y = text_wrap(132, 200, t, 2, C_TEXT, 84, 30) + 14;
         y = text_wrap(132, y, "This writes to the console's own save system, and it can't be undone: a save can't be made smaller again. "
                       "If it goes wrong (the console turned off, the card taken out, an error), that title's save can be damaged or "
@@ -236,6 +242,15 @@ static const char *const mode_help[] = {
     "asks for the card: then close this title and open that one.",
 };
 static const char *const mode_short[] = {"Automatic", "The title it is opened over", "At random", "One title"};
+// whether the game is to run in place of itself (its installed copy), as far as the settings tell before a title is taken: the
+// chosen title is the game; or, in the modes that take it first (automatic, and the title it is opened over), the title the
+// program was opened over is, and the game may be its own donor. Not told for "at random" (any title of the kind)
+static int runs_as_itself(const Game *g) {
+    const u64 same = 0x00FFFFFFFFFFF000ull;  // (the same game: its 01 and 04 ids, and its update, alike)
+    if (g->cfg.mode == MODE_TITLE) return g->cfg.title && !((g->cfg.title ^ g->title) & same);
+    if (g->cfg.mode == MODE_AUTO || g->cfg.mode == MODE_CURRENT) return g->cfg.self && lfs_host && !((lfs_host ^ g->title) & same);
+    return 0;
+}
 // whether a slot has a save of any user on the card
 static int slot_used(const Game *g, int slot) {
     char p[200];
@@ -319,10 +334,16 @@ static int ask_yes(char mark_, const char *title, const char *body, const char *
 
 // The screen. starting: a direct program's, before it starts the game (+, or A on Start, start it; B leaves); else Donor
 // options' (B goes back). Returns 1 if the game is to be started.
-enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_ASK, ROW_START };
+enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_ASK, ROW_START };
 static int settings_screen(Game *g, int starting, const char *reason) {
-    const int rows = starting ? 6 : 5;
-    int at = starting ? ROW_START : 0;
+    // (the rows shown, in order. The screen before a start leaves out whether the game may run in place of itself: Donor options
+    // sets it, Yes by default; it has the Start button instead)
+    int list[7], rows = 0;
+    list[rows++] = ROW_MODE, list[rows++] = ROW_TITLE, list[rows++] = ROW_SLOT;
+    if (!starting) list[rows++] = ROW_SELF;
+    list[rows++] = ROW_WHOLE, list[rows++] = ROW_ASK;
+    if (starting) list[rows++] = ROW_START;
+    int at = starting ? rows - 1 : 0;  // (an index in list)
     const char *saved = NULL;
     u64 saved_at = 0;
     int used[10] = {0};
@@ -335,9 +356,9 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         if (b & (starting ? HidNpadButton_B : (HidNpadButton_B | HidNpadButton_Plus))) return 0;
         if (b & HidNpadButton_AnyUp) at = (at + rows - 1) % rows;
         if (b & HidNpadButton_AnyDown) at = (at + 1) % rows;
-        if (starting && ((b & HidNpadButton_Plus) || (at == ROW_START && (b & HidNpadButton_A)))) {
+        if (starting && ((b & HidNpadButton_Plus) || (list[at] == ROW_START && (b & HidNpadButton_A)))) {
             if (!game_missing(g->folder, missing, sizeof missing)) return 1;
-            blocked = 1, at = ROW_START, reason = NULL;
+            blocked = 1, at = rows - 1, reason = NULL;
             say("not started: %s is missing\n", missing);
         }
         // (a title whose save is too small: the one the direct program warned of, or the chosen one)
@@ -346,26 +367,32 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         if (small && (b & HidNpadButton_Y)) {
             static char done[600];
             if (enlarge_now(small, g->save, g->journal, done, sizeof done) >= 0) {
-                reason = done, blocked = 1, at = starting ? ROW_START : at;
+                reason = done, blocked = 1, at = starting ? rows - 1 : at;
                 if (save_fits(small, g->save, g->journal)) enlarge_target = 0;
             }
         }
+        const int cur = list[at];  // (the row that has the focus)
         const int left = (b & HidNpadButton_AnyLeft) != 0;
-        const int right = (b & HidNpadButton_AnyRight) != 0 || ((b & HidNpadButton_A) && at != ROW_TITLE);
+        const int right = (b & HidNpadButton_AnyRight) != 0 || ((b & HidNpadButton_A) && cur != ROW_TITLE);
         DonorCfg was = g->cfg;
-        if (at == ROW_MODE && (left || right)) {
+        const int itself = runs_as_itself(g);  // (then the save row is the one for that: the console's saves, or a slot)
+        if (cur == ROW_MODE && (left || right)) {
             g->cfg.mode = (g->cfg.mode + (left ? 3 : 1)) % 4;
             if (g->cfg.mode == MODE_TITLE && !g->cfg.title) {
                 pick_title(g);
                 if (g->cfg.mode != MODE_TITLE) g->cfg.mode = was.mode;
             }
-        } else if (at == ROW_TITLE && (b & HidNpadButton_A)) {
+        } else if (cur == ROW_TITLE && (b & HidNpadButton_A)) {
             pick_title(g);
-        } else if (at == ROW_SLOT && (left || right)) {
+        } else if (cur == ROW_SLOT && (left || right) && itself) {
+            g->cfg.selfsave = (g->cfg.selfsave + (left ? 9 : 1)) % 10;  // (0 the console's saves, then slots 1 to 9)
+        } else if (cur == ROW_SLOT && (left || right)) {
             g->cfg.slot = (g->cfg.slot - 1 + (left ? 8 : 1)) % 9 + 1;
-        } else if (at == ROW_SELF && (left || right)) {
+        } else if (cur == ROW_SELF && (left || right)) {
             g->cfg.self = !g->cfg.self;
-        } else if (at == ROW_ASK && (left || right)) {
+        } else if (cur == ROW_WHOLE && (left || right)) {
+            g->cfg.whole = !g->cfg.whole;
+        } else if (cur == ROW_ASK && (left || right)) {
             g->cfg.ask = !g->cfg.ask;
         }
         if (memcmp(&was, &g->cfg, sizeof was)) {
@@ -380,20 +407,29 @@ static int settings_screen(Game *g, int starting, const char *reason) {
             snprintf(sub, sizeof sub, "%s  -  %s", g->name, kind_name(g->kind));
             header('g', "Donor options", sub, NULL);
         }
-        text(48, 112, kind_rule(g->kind), 2, C_DIM, 0);
-        const char *labels[6] = {"Runs in place of", "The chosen title", "Save slot", "May run in place of itself", "Don't show this again", ""};
-        char values[6][128];
+        const int is_itself = runs_as_itself(g);  // (after this press's changes)
+        if (is_itself)  // (the same game is installed, and it is the one taken: said, with what is recommended for its saves)
+            text(48, 112, "The same game is installed: it runs in place of itself. Recommended: the console's saves.", 2, C_OK, 0);
+        else text(48, 112, kind_rule(g->kind), 2, C_DIM, 0);
+        const char *labels[7] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
+                                 "May run in place of itself", "Whole RomFS", "Don't show this again", ""};
+        char values[7][128];
         snprintf(values[ROW_MODE], sizeof values[0], "< %s >", mode_short[g->cfg.mode]);
         if (g->cfg.title)  // (said when it can't start now: its card out, or not downloaded)
             snprintf(values[ROW_TITLE], sizeof values[0], "%.70s%s", title_name(g->cfg.title), usable(g->cfg.title) ? "" : "  (not here now)");
         else snprintf(values[ROW_TITLE], sizeof values[0], "none yet (A: choose)");
-        snprintf(values[ROW_SLOT], sizeof values[0], "< Slot %d - %s >", g->cfg.slot, used[g->cfg.slot] ? "has a save" : "empty");
+        if (is_itself && !g->cfg.selfsave) snprintf(values[ROW_SLOT], sizeof values[0], "< The console's saves (recommended) >");
+        else if (is_itself)
+            snprintf(values[ROW_SLOT], sizeof values[0], "< Slot %d - %s >", g->cfg.selfsave, used[g->cfg.selfsave] ? "has a save" : "empty");
+        else snprintf(values[ROW_SLOT], sizeof values[0], "< Slot %d - %s >", g->cfg.slot, used[g->cfg.slot] ? "has a save" : "empty");
         snprintf(values[ROW_SELF], sizeof values[0], "< %s >", g->cfg.self ? "Yes" : "No");
+        snprintf(values[ROW_WHOLE], sizeof values[0], "< %s >", g->cfg.whole ? "Yes" : "No");
         values[ROW_ASK][0] = values[ROW_START][0] = 0;
         int y = 140;
-        for (int k = 0; k < rows; k++, y += 60) {
+        for (int i = 0; i < rows; i++, y += 60) {
+            const int k = list[i];
             if (k == ROW_START) {  // (the button: the accent's colour, its frame brighter when it has the focus)
-                if (k == at) round_box(44, y - 4, W - 88, 60, 14, C_TEXT);
+                if (i == at) round_box(44, y - 4, W - 88, 60, 14, C_TEXT);
                 round_box(48, y, W - 96, 52, 12, C_ACCENT);
                 char st[120];
                 snprintf(st, sizeof st, "Start  %s", g->name);
@@ -401,14 +437,14 @@ static int settings_screen(Game *g, int starting, const char *reason) {
                 continue;
             }
             const int dim = k == ROW_TITLE && g->cfg.mode != MODE_TITLE;
-            round_box(48, y, W - 96, 52, 12, k == at ? C_CARD_HI : C_CARD);
-            if (k == at) fill(48, y + 9, 6, 34, C_ACCENT);
+            round_box(48, y, W - 96, 52, 12, i == at ? C_CARD_HI : C_CARD);
+            if (i == at) fill(48, y + 9, 6, 34, C_ACCENT);
             if (k == ROW_ASK) {
                 text(72, y + 7, labels[k], 2, C_TEXT, 0);
                 text(72, y + 29, "If checked, it starts at once next time. Hold B while opening it to see this again.", 2, C_DIM, 0);
                 const int bx = W - 72 - 30, by = y + 11;
                 round_box(bx, by, 30, 30, 6, g->cfg.ask ? C_LINE : C_ACCENT);
-                if (g->cfg.ask) round_box(bx + 3, by + 3, 24, 24, 4, k == at ? C_CARD_HI : C_CARD);
+                if (g->cfg.ask) round_box(bx + 3, by + 3, 24, 24, 4, i == at ? C_CARD_HI : C_CARD);
                 else text(bx + 9, by + 6, "v", 2, C_BG, 0);
                 continue;
             }
@@ -423,33 +459,52 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         else if (blocked)
             snprintf(help, sizeof help, "Can't start: %s isn't on the card. Install the game again (nx2layered.py install), or move its "
                      "files there, and open this again.", missing + 5);
-        else if (at == ROW_MODE) snprintf(help, sizeof help, "%s", mode_help[g->cfg.mode]);
-        else if (at == ROW_TITLE)
+        else if (cur == ROW_MODE) snprintf(help, sizeof help, "%s", mode_help[g->cfg.mode]);
+        else if (cur == ROW_TITLE)
             snprintf(help, sizeof help, "Used when \"Runs in place of\" is \"One title\". A lists the titles of the kind this game "
                      "takes: installed, and the game cards the console knows (in or not).");
-        else if (at == ROW_SLOT)
+        else if (cur == ROW_SLOT && is_itself)
+            snprintf(help, sizeof help, "The game runs in place of itself, so its saves on the console are its own: recommended, as a "
+                     "plain start of it uses them. Left/Right: one of nine saves on the card instead (/nx2/%s/save-lfs is slot 1, "
+                     "save-lfs-2 to save-lfs-9 the others): the console's own are copied aside and put back after (the next start, "
+                     "or Put back and restore saves).", g->folder);
+        else if (cur == ROW_SLOT)
             snprintf(help, sizeof help, "Which of nine saves on the card the game uses, for each user (/nx2/%s/save-lfs is slot 1, "
                      "save-lfs-2 to save-lfs-9 the others). Each keeps its own progress; an empty one starts the game anew. When the "
-                     "game runs in place of itself, it uses its own saves instead.", g->folder);
-        else if (at == ROW_SELF)
+                     "game runs in place of itself, its own setting is used (the console's saves, unless a slot is chosen for it).",
+                     g->folder);
+        else if (cur == ROW_SELF)
             snprintf(help, sizeof help, "Yes (the default): the game may run in place of its own installed copy. Run so, it gets that "
                      "copy's installed update, add-on content and saves, which may not match the version on the card (colours or "
                      "files can come out wrong). No: only other titles.");
-        else if (at == ROW_ASK)
+        else if (cur == ROW_WHOLE)
+            snprintf(help, sizeof help, "Yes (the default): the game's files are served as its whole RomFS, in place of the title's own, "
+                     "which a game of many files needs to start with its own files. This takes a modified kaiHEN (a fork); without it, "
+                     "this makes no difference either way. No: the game's files are laid over the title's one by one, as kaiHEN does.");
+        else if (cur == ROW_ASK)
             snprintf(help, sizeof help, "Checked: opening this game's program starts the game at once, with these settings. To see "
                      "this screen again, hold B while opening it; Donor options can uncheck it too.");
+        else if (is_itself && !g->cfg.selfsave)
+            snprintf(help, sizeof help, "Starts the game in place of itself (its installed copy), with the console's saves: its code and "
+                     "files are put in place of the installed ones, its saves are not touched, and it is started.");
+        else if (is_itself)
+            snprintf(help, sizeof help, "Starts the game in place of itself (its installed copy), with save slot %d: the console's saves "
+                     "are copied aside, the slot's put in their place, and it is started.", g->cfg.selfsave);
         else
             snprintf(help, sizeof help, "Starts the game with these settings: its code and files are put in place of the chosen title, "
-                     "its saves (the slot above) in that title's, and the title is started.");
+                     "its saves (the slot above) in that title's, and the title is started.%s",
+                     lfs_save_note == 1 ? " (How large a save it needs was taken from its saves on the card: its dump has no control data.)"
+                     : lfs_save_note == 2 ? " How large a save it needs isn't known: a title with a small save may make it close when it saves."
+                     : "");
         text_wrap(72, y + 18, help, 2, blocked ? C_WARN : C_TEXT, 92, 28);
         if (starting)
-            footer(small ? (at == ROW_TITLE ? "+  Start      A  Choose a title      Y  Enlarge its save      B  Exit"
+            footer(small ? (cur == ROW_TITLE ? "+  Start      A  Choose a title      Y  Enlarge its save      B  Exit"
                                             : "+  Start      Y  Enlarge the title's save      Left/Right  Change      B  Exit")
-                   : at == ROW_TITLE ? "+  Start      A  Choose a title      B  Exit"
+                   : cur == ROW_TITLE ? "+  Start      A  Choose a title      B  Exit"
                                      : "+  Start      Left/Right  Change      B  Exit      Up/Down  Move");
-        else footer(small ? (at == ROW_TITLE ? "A  Choose a title      Y  Enlarge its save      B  Back"
+        else footer(small ? (cur == ROW_TITLE ? "A  Choose a title      Y  Enlarge its save      B  Back"
                                              : "Y  Enlarge the chosen title's save      Left/Right  Change      B  Back")
-                    : at == ROW_TITLE ? "A  Choose a title      B  Back" : "Left/Right  Change      B  Back      Up/Down  Move");
+                    : cur == ROW_TITLE ? "A  Choose a title      B  Back" : "Left/Right  Change      B  Back      Up/Down  Move");
         if (saved && now_ms() - saved_at < 2500) text(W - 48 - text_w(saved, 2), H - 40, saved, 2, saved[0] == 'S' ? C_OK : C_BAD, 0);
         present();
     }

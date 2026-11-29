@@ -189,8 +189,59 @@ static void message(char mark_, const char *title, const char *body, const char 
 #define LOGNOTE "What was done is in /nx2/" LFS_NAME "/layered-log.txt."
 
 
-// before the run: returns 1 if the saves were swapped (so put_back is to swap them out), 0 if not (nothing written)
-static int swap_in(u64 donor) {
+// The size of the game's saves on the card, the largest user's of any slot: all its files, and the largest file. 0 if there are none.
+static void files_of(const char *dir, u64 *total, u64 *largest, int depth) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char p[512];
+        snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(p, &st)) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 8) files_of(p, total, largest, depth + 1);
+        } else {
+            *total += (u64)st.st_size;
+            if ((u64)st.st_size > *largest) *largest = (u64)st.st_size;
+        }
+    }
+    closedir(d);
+}
+static int card_save_sizes(u64 *total, u64 *largest) {
+    *total = *largest = 0;
+    for (int k = 1; k <= 9; k++) {
+        char slot[200];
+        slot_dir(slot, sizeof slot, LFS_NAME, k);
+        DIR *d = opendir(slot);
+        if (!d) continue;
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (strlen(e->d_name) != 32) continue;  // (a user's folder)
+            char user[300];
+            snprintf(user, sizeof user, "%s/%s", slot, e->d_name);
+            u64 t = 0, l = 0;
+            files_of(user, &t, &l, 0);
+            if (t > *total) *total = t;
+            if (l > *largest) *largest = l;
+        }
+        closedir(d);
+    }
+    // (and the game's saves from its nx2-relink port, if it was one: the same game's files, kept in its port's save folder)
+    const char *const ports[] = {OLD_ROOT "/" LFS_NAME "/save", ROOT "/" LFS_NAME "/save"};
+    for (size_t k = 0; k < sizeof ports / sizeof *ports; k++) {
+        u64 t = 0, l = 0;
+        files_of(ports[k], &t, &l, 0);
+        if (t > *total) *total = t;
+        if (l > *largest) *largest = l;
+    }
+    return *total != 0;
+}
+
+// before the run: returns 1 if the saves were swapped (so put_back is to swap them out), 0 if not (nothing written). slot_no: the
+// card's save slot the game plays with (cfg.slot, or cfg.selfsave when the game runs in place of itself)
+static int swap_in(u64 donor, int slot_no) {
     if (exists(HOME "/nosaveswap")) {
         say("saves: <folder>/nosaveswap is there: the game saves into the donor's, and they stay there\n");
         return 0;
@@ -225,9 +276,9 @@ static int swap_in(u64 donor) {
     // left a user with the donor's own save under the game, which the next start would have copied over the game's save on the
     // card; 2026-11-28, found before any run.)
     char slot[200];
-    slot_dir(slot, sizeof slot, LFS_NAME, cfg.slot);
+    slot_dir(slot, sizeof slot, LFS_NAME, slot_no);
     mkdir(slot, 0777);
-    say("saves: slot %d (%s)\n", cfg.slot, slot);
+    say("saves: slot %d (%s)\n", slot_no, slot);
     int given = 0, done = 0, failed = 0;
     for (int k = 0; k < n && !failed; k++) {
         FsFileSystem fs;
@@ -365,6 +416,26 @@ static int move_in(u64 folder_id) {
         put_back();
         return -1;
     }
+    // (romfs.whole, as the game's setting says (Whole RomFS, Yes by default): a modified kaiHEN serves romfs.bin as the whole RomFS
+    // instead of laying its files over the title's one by one, which a game of 186,000 files doesn't fit (2026-11-28). Stock kaiHEN
+    // ignores the mark and lays romfs.bin over the title's as before. The game's folder may have the mark (an install put it there):
+    // it is moved in; else an empty one is made. Off: none is put in, and a mark in the game's folder stays there)
+    snprintf(from, sizeof from, HOME "/romfs.whole"), snprintf(to, sizeof to, "%s/romfs.whole", at);
+    if (cfg.whole) {
+        FILE *mark = NULL;
+        if ((exists(from) && !rename(from, to)) || (!exists(to) && (mark = fopen(to, "w")) && !fclose(mark)) || exists(to))
+            say("romfs.whole put in too (Whole RomFS: Yes): the files are to be served as the whole RomFS\n");
+        else say("romfs.whole couldn't be put in: the files are laid over the title's\n");
+    } else {
+        say("Whole RomFS: No: the files are laid over the title's one by one\n");
+    }
+    // (the fork's two layers over a whole romfs.bin, when the game's folder has them: romfs.layer.bin, a second RomFS image such
+    // as the game's update kept apart, and romfs/, loose files (mods) over both. romfs/ works with stock kaiHEN too, over
+    // romfs.bin and the title's)
+    snprintf(from, sizeof from, HOME "/romfs.layer.bin"), snprintf(to, sizeof to, "%s/romfs.layer.bin", at);
+    if (exists(from) && !rename(from, to)) say("romfs.layer.bin moved in too: laid over romfs.bin\n");
+    snprintf(from, sizeof from, HOME "/romfs"), snprintf(to, sizeof to, "%s/romfs", at);
+    if (is_dir(from) && !rename(from, to)) say("romfs/ (loose files, mods) moved in too: laid over the game's files\n");
     say("the game's code and files are in %s\n", at);
     return 0;
 }
@@ -425,6 +496,24 @@ int main(int argc, char **argv) {
     if (!need_save && !need_journal && has(LFS_TITLE) && nacp_save_sizes(LFS_TITLE, &need_save, &need_journal))
         say("the game's save, as its installed copy's control data asks: %llu KB, journal %llu KB\n", (unsigned long long)(need_save >> 10),
             (unsigned long long)(need_journal >> 10));
+    // (no control data told it: the game's dump had none, as a NUP of the kind without it, and it isn't installed. Before, nothing
+    // was checked then, and nothing said: a game whose first save was larger than the donor's journal closed with an error as it
+    // saved, with no warning (2026-11-29). Its saves on the card, of any slot, now tell a least, and if there are none it is said)
+    if (!need_save && !need_journal) {
+        u64 total = 0, largest = 0;
+        if (card_save_sizes(&total, &largest)) {
+            const u64 mb = 1ull << 20;
+            need_save = ((total * 2 + mb - 1) / mb) * mb;  // (twice what is there: room to grow)
+            need_journal = ((total + total / 2 + mb - 1) / mb) * mb;  // (a whole rewrite of what is there, and half again)
+            lfs_save_note = 1;
+            say("the game's save isn't told by any control data; from its saves on the card (%llu KB, the largest file %llu KB): taken "
+                "as %llu KB, journal %llu KB\n", (unsigned long long)(total >> 10), (unsigned long long)(largest >> 10),
+                (unsigned long long)(need_save >> 10), (unsigned long long)(need_journal >> 10));
+        } else {
+            lfs_save_note = 2;
+            say("the game's save isn't told by any control data, and it has no saves on the card: its size isn't known\n");
+        }
+    }
     svcGetInfo(&host, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
     if ((host >> 56) == 0x04 && has(base01(host))) host = base01(host);  // (an enhanced edition: its 01 record)
     lfs_host = host;
@@ -451,6 +540,8 @@ int main(int argc, char **argv) {
             cfg = g.cfg;
             say("settings shown%s: %s; slot %d%s\n", reason[0] ? " (it couldn't start)" : b_held && !cfg.ask ? " (B held)" : "",
                 go ? "started" : "left, nothing started", cfg.slot, cfg.ask ? "" : "; not to be shown again");
+            if (cfg.selfsave) say("  in place of itself: save slot %d\n", cfg.selfsave);
+            else say("  in place of itself: the console's own saves\n");
             if (!go) {
                 screen_close();
                 nsExit();
@@ -500,6 +591,27 @@ int main(int argc, char **argv) {
                      (unsigned long long)(jn >> 10), (unsigned long long)(need_save >> 10), (unsigned long long)(need_journal >> 10));
             continue;
         }
+        // (its size not known at all: said once, as above, for the title it is to save into)
+        if (!is_self(donor) && donor != warned && lfs_save_note == 2) {
+            warned = donor;
+            u64 sz = 0, jn = 0;
+            char has_[96] = "";
+            if (save_sizes(donor, &sz, &jn)) snprintf(has_, sizeof has_, " (%llu KB, journal %llu KB)", (unsigned long long)(sz >> 10),
+                                                      (unsigned long long)(jn >> 10));
+            // (Y is offered too, to a size large enough for most games, as no size of the game's own can be: the settings enlarge
+            // the title's save to g.save and g.journal; a part already larger is left as it is)
+            const u64 mb = 1ull << 20, guess = 32 * mb, jguess = 16 * mb;
+            g.save = sz > guess ? sz : guess, g.journal = jn > jguess ? jn : jguess;
+            if (sz < guess || jn < jguess) enlarge_target = donor;
+            say("the game's save size isn't known: said before it starts (Y offered: %llu KB, journal %llu KB)\n",
+                (unsigned long long)(g.save >> 10), (unsigned long long)(g.journal >> 10));
+            snprintf(reason, sizeof reason, "Careful: how large a save this game needs isn't known (its dump has no control data, and it "
+                     "has no saves on the card yet). It saves into %s's%s: if that is too small, the game closes with an error when it "
+                     "saves. Y enlarges it to %llu MB, journal %llu MB, which most games fit in (it asks first); + starts it all the "
+                     "same; or choose a title with a larger save above.", dname, has_, (unsigned long long)(g.save >> 20),
+                     (unsigned long long)(g.journal >> 20));
+            continue;
+        }
         break;
     }
     screen_close();
@@ -516,23 +628,28 @@ int main(int argc, char **argv) {
     }
     say("the donor: %016llx, %s (runs as %016llx)%s%s\n", (unsigned long long)donor, dname, (unsigned long long)run,
         is_self(donor) ? " (the game itself)" : "", card_out ? "; its game card isn't in" : "");
-    if (!is_self(donor)) back_up_saves(donor);
+    // the save slot the game plays with: the card's in the donor's. In its own place (its installed copy) the console's saves are
+    // its own, and used as they are unless the settings chose a slot (cfg.selfsave): then they are swapped as any donor's are,
+    // the console's own copied aside first and put back after
+    const int use_slot = is_self(donor) ? cfg.selfsave : cfg.slot;
+    if (use_slot) back_up_saves(donor);
     if (move_in(run) < 0) {
         message('!', "The game couldn't be put in place", "Its code or files couldn't be moved (the game's files are to be one "
                 "romfs.bin, on an exFAT card). Nothing was started.", LOGNOTE);
         goto end;
     }
-    // the game's saves from the card put in the donor's (not when the game is its own donor: its saves are its own)
-    if (!is_self(donor)) {
-        const int swapped = swap_in(donor);
+    if (use_slot) {
+        const int swapped = swap_in(donor, use_slot);
         FILE *st = fopen(STATE, "w");
         if (st) {
             fprintf(st, "%s %016llx %d %016llx %d %d\n", LFS_NAME, (unsigned long long)state_folder, state_kept,
-                    (unsigned long long)folder_of(donor), swapped, cfg.slot);
+                    (unsigned long long)folder_of(donor), swapped, use_slot);
             fclose(st);
         } else if (swapped) {
             say("saves: the state file can't be written: the swapped saves would not be put back. Open Put back and restore saves\n");
         }
+    } else {
+        say("saves: the console's own (the game runs in place of itself; no slot chosen for that): nothing swapped\n");
     }
     char body[1200];
     if (card_out) {

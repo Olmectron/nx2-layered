@@ -24,6 +24,15 @@ has kaiHEN serve them in place of an installed title (the "donor") and starts th
                              A game's update on the same card is built in.
       --title, --version, --author, --icon <picture>   what the homebrew menu shows (else the game's own)
       --sd <drive> | --ftp <host[:port]> [--ttx <host>] [--no-romfs]   put it on the card when made (install's options)
+  install's (and make's) RomFS options:
+      --romfs-image <file>   a RomFS image of this computer sent as the game's files (romfs.bin), in place of its dump's.
+                             Given more than once (the base, then its update...), the images are combined into one romfs.bin
+                             (each one's files over the ones before it, by path): the default way to give an update
+      --layer <file>         a second RomFS image (romfs.layer.bin), laid over romfs.bin: an update kept apart from its
+                             base, or a mod packed as an image. Used when the game's "Whole RomFS" setting is Yes
+  On the console, each game's "Whole RomFS" setting (Yes by default) has its files served as its whole RomFS, which a
+  game of more than about 10,000 files needs. It takes a modified kaiHEN; without one it makes no difference.
+  Mods: loose files in /nx2/<name>/romfs/ on the card go in with the game, over its files (and over the layer).
 
 On the console (homebrew menu, folder nx2-layered): open the game's program; its settings show first (the title it runs in place
 of, the save slot...), then + starts it. Needs kaiHEN 20261128.1 or later and an exFAT card. Read the README first: this moves your
@@ -117,6 +126,7 @@ def cmd_make(args):
     shown = [(k, take(args, k)) for k in ('--title', '--version', '--icon', '--author')]
     sd, ftp, ttx = take(args, '--sd'), take(args, '--ftp'), take(args, '--ttx')
     no_romfs = flag(args, '--no-romfs')
+    files = romfs_options(args)
     if len(args) != 1 or (sd and ftp):
         sys.exit(__doc__)
     game = args[0]
@@ -147,19 +157,32 @@ def cmd_make(args):
     if sd or ftp:
         print(f'[3/{steps}] {name}: put on the card')
         run([PY, f'{ROOT}/tools/layered.py', 'install', name] + (['--sd', sd] if sd else ['--ftp', ftp]) + (['--ttx', ttx] if ttx else []) +
-            ([] if no_romfs else ['--romfs']))
+            ([] if no_romfs else ['--romfs']) + files)
         print(f'{name}: done. Open it from the homebrew menu, folder "nx2-layered".')
     else:
         print(f'{name}: done. To put it on a card:  python nx2layered.py install {name} --sd <drive>')
 
 
+def romfs_options(args):
+    """install's RomFS options, taken from args as they are passed on: --romfs-image <file> (repeated), --layer <file>."""
+    out = []
+    while '--romfs-image' in args:
+        out += ['--romfs-image', take(args, '--romfs-image')]
+    v = take(args, '--layer')
+    if v:
+        out += ['--layer', v]
+    return out
+
+
 def cmd_install(args):
     sd, ftp, ttx = take(args, '--sd'), take(args, '--ftp'), take(args, '--ttx')
     no_romfs = flag(args, '--no-romfs')
+    files = romfs_options(args)
     if len(args) != 1 or bool(sd) == bool(ftp):
         sys.exit(__doc__)
+    image = '--romfs-image' in files
     run([PY, f'{ROOT}/tools/layered.py', 'install', args[0]] + (['--sd', sd] if sd else ['--ftp', ftp]) + (['--ttx', ttx] if ttx else []) +
-        ([] if no_romfs else ['--romfs']))
+        ([] if no_romfs or image else ['--romfs']) + files)
 
 
 def made():

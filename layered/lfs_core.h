@@ -79,6 +79,12 @@ static int put_back_at(const char *state, const char *root) {
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.bin", at), snprintf(to, sizeof to, "%s/romfs.bin", home);
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/romfs.whole", home);  // (its mark, when it has one)
+    if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", home);  // (its layer)
+    if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    snprintf(from, sizeof from, "%s/romfs", at), snprintf(to, sizeof to, "%s/romfs", home);  // (its loose files)
+    if (is_dir(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     if (!bad) {
         rmdir(at);
         if (kept) {

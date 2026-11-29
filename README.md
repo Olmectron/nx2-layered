@@ -78,7 +78,7 @@ homebrew menu:
 
 - **Donor options**: for each game, the title it runs in place of (*Automatic*, *the title it is opened over*, *at random*, or *one
   title* chosen from those of the right kind), its **save slot** (1 to 9), whether it may run in place of its own installed copy,
-  and whether its program shows its settings before it starts.
+  **Whole RomFS**, and whether its program shows its settings before it starts.
 - **Put back and restore saves**: puts back a game left in a title's place, that title's own mods and its own saves, with
   progress on screen. It can also put a title's saves back the way they were before any game ran in its place (after copying
   what it has now to `.donor-saves/<title>/before-restore/`; it asks first).
@@ -90,6 +90,28 @@ title whose save is smaller than the game's asks for), the settings show again w
 
 If the title it runs in place of is on a game card that isn't in, everything is set up and a full screen asks for the card:
 insert it, close the title from HOME, and open that game.
+
+### A game's files
+
+- **Whole RomFS** (each game's settings, **Yes** by default): the game's `romfs.bin` is served as its whole RomFS, in place of the
+  title's own, which a game of more than about 10,000 files needs to start with its own files (stock kaiHEN lays a `romfs.bin`
+  over the title's one file at a time, and runs a game of many files without them). This takes a **modified kaiHEN** (a fork);
+  with stock kaiHEN the setting makes no difference either way.
+- **Mods**: loose files in `/nx2/<name>/romfs/` go in with the game, over its files (as any LayeredFS mod).
+- **An update kept apart**: `install <name> --layer <update.romfs>` puts a second RomFS image beside the game's
+  (`romfs.layer.bin`), laid over it with Whole RomFS (the modified kaiHEN only). Usually there is no need: with `--update`,
+  `make` builds the update into the game's files.
+- **RomFS images instead of a dump**: `install <name> --romfs-image <base.romfs> [--romfs-image <update.romfs>]` sends them as the
+  game's files; given more than once they are combined into one, each over the ones before it.
+
+### Saves
+
+- **In place of itself** (its own installed copy): the settings say so, and recommend the console's saves, which it uses by
+  default; a save slot of the card can be chosen instead (the console's are then copied aside and put back after).
+- **A game whose dump doesn't say how large a save it needs** (some NUP dumps have no control data, and it isn't installed): its
+  size is taken from its saves on the card, if any; with none, the settings say it isn't known before it starts, and **Y** offers
+  to enlarge the title's save to a size most games fit in (32 MB, journal 16 MB), after a red question. `make <name> --save
+  <size> <journal>` (as `16M 8M`) gives it by hand.
 
 | A game's settings, before it starts | Choosing the title it runs in place of |
 |---|---|

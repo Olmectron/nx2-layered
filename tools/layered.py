@@ -1,12 +1,21 @@
 """A game started by the console itself, in place of a game installed on it, through kaiHEN's LayeredFS (an experiment): no port.
 
-  python tools/layered.py make <name> [--title ..] [--version ..] [--author ..] [--icon <picture>]
+  python tools/layered.py make <name> [--title ..] [--version ..] [--author ..] [--icon <picture>] [--save <size> <journal>]
                                                                out/<name>.nro, and build/<name>_lfs/exefs (the game's
                                                                code and stubs), from build/<name>_nsp (made by nx2layered.py make)
   python tools/layered.py install <name> --sd <drive> | --ftp <host[:port]> [--ttx <host>] [--romfs]
+                                  [--romfs-image <file>] [--layer <file>]
                                                                put on the card: /switch/nx2-layered/<name>.nro and
                                                                /nx2/<name>/exefs/; with --romfs, the game's files as well
                                                                (/nx2/<name>/romfs.bin, one file: the card is to be exFAT)
+                                                               --romfs-image: a RomFS image of this computer as romfs.bin;
+                                                               given more than once (base, then update...), the images are
+                                                               combined into one romfs.bin, each over the ones before it
+                                                               --layer: a second RomFS image as romfs.layer.bin, laid over
+                                                               romfs.bin when the game's "Whole RomFS" setting is Yes
+                                                               (the default; it takes a modified kaiHEN, and without one it
+                                                               makes no difference)
+                                                               Mods: loose files in /nx2/<name>/romfs/ go with the game too
   python tools/layered.py tools [--sd <drive> | --ftp <host[:port]>]
                                                                out/nx2-layered-restore.nro (Put back and restore saves) and
                                                                out/nx2-layered-options.nro (Donor options); with --sd or --ftp,
@@ -29,7 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\',
 sys.path.insert(0, f'{ROOT}/tools')
 import devkit as B  # noqa: E402  (the compiler and its flags)
 
-VERSION = '0.1.2'  # (nx2-layered's: its programs show it)
+VERSION = '0.1.3'  # (nx2-layered's: its programs show it)
 MODULES = ['rtld', 'main'] + [f'subsdk{k}' for k in range(10)] + ['sdk']
 
 
@@ -49,7 +58,29 @@ def title_id_of(work, info):
     return struct.unpack_from('<Q', d, aci + 0x10)[0]
 
 
-def make(name, shown=None):
+def size_of(text):
+    """A size as given: bytes, or with K, M or G after it (16M)."""
+    m = re.fullmatch(r'\s*(\d+)\s*([KMG]?)B?\s*', text, re.I)
+    if not m:
+        sys.exit(f'{text}: not a size (as 16M, 512K or a number of bytes)')
+    return int(m.group(1)) << {'': 0, 'K': 10, 'M': 20, 'G': 30}[m.group(2).upper()]
+
+
+def save_given(name, given=None):
+    """The game's save size and journal given by hand (--save), or kept from an earlier make: [size, journal], or None."""
+    path = f'{ROOT}/build/{name}_lfs/save.txt'
+    if given:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        open(path, 'w').write(f'{given[0]} {given[1]}\n')
+        return list(given)
+    if os.path.isfile(path):
+        parts = open(path).read().split()
+        if len(parts) == 2:
+            return [int(parts[0]), int(parts[1])]
+    return None
+
+
+def make(name, shown=None, save_size=None):
     """(What the homebrew menu shows: the game's own name, maker, version and icon, as its dump has them (an NSP always has them; a
     NUP container of the newer kind too), or what is given; the port's own way, tools/build.py.)"""
     work, info = work_of(name)
@@ -84,6 +115,15 @@ def make(name, shown=None):
     # the size of a user's save and of its journal the game asks for (its control data; 0 0 when the dump didn't say: then nothing
     # is checked): a title it runs in place of with less is warned of, and the automatic choices prefer one with enough
     save = [int(x) for x in info.get('save') or (0, 0)]
+    # (given by hand with --save, for a dump without control data (a NUP of the kind without it): kept in build/<name>_lfs/save.txt
+    # so that a later make keeps it. Without either, the program takes it from the game's saves on the card, or says it isn't known)
+    given = save_given(name, save_size)
+    if given:
+        save = given
+        print(f'the game\'s save, as given: {save[0] >> 10} KB, journal {save[1] >> 10} KB')
+    elif save == [0, 0]:
+        print('NOTE: the dump says nothing of the game\'s save size (no control data). The program takes it from the game\'s saves '
+              'on the card if there are any, and else says it isn\'t known; give it with --save <size> <journal> (as 16M 8M) if you know it.')
     version = re.sub(r'[^0-9A-Za-z._ -]', '', str(info.get('version') or ''))[:15]  # (the version built in: its display version)
     cflags, _ = B.target_flags('switch2')
     elf = f'{obj}/launcher.elf'
@@ -124,7 +164,7 @@ def probe(name):
     cflags, _ = B.target_flags('switch2')
     obj = f'{ROOT}/build/{name}_lfs/probe.o'
     B.run([B.GCC, '-c', '-O2', '-Wall', '-fPIC', '-ffreestanding', '-fvisibility=hidden', '-fno-asynchronous-unwind-tables', *B.ARCH, *cflags,
-           f'-DLFS_PROBE_NAME="{name}"'] + (['-DLFS_PROBE_SLEEP'] if os.environ.get('LFS_PROBE_SLEEP') else []) + [f'{ROOT}/layered/probe.c', '-o', obj])
+           f'-DLFS_PROBE_NAME="{name}"'] + (['-DLFS_PROBE_SLEEP'] if os.environ.get('LFS_PROBE_SLEEP') else []) + (['-DLFS_PROBE_SAVE_ONLY'] if os.environ.get('LFS_PROBE_SAVE_ONLY') else []) + [f'{ROOT}/layered/probe.c', '-o', obj])
     elf = f'{ROOT}/build/{name}_lfs/probe.elf'
     B.run([B.GCC, *B.ARCH, '-shared', '-nostartfiles', '-Wl,-init=lfs_probe_init', '-T', f'{B.DKP}/libnx/switch.ld', '-Wl,-z,text', '-Wl,-z,now',
            '-Wl,--hash-style=sysv', '-Wl,--build-id=sha1', '-Wl,--exclude-libs,ALL', '-o', elf, obj, f'{ROOT}/guest/crt.s', f'-L{B.DKP}/libounce/lib', '-lnx'])
@@ -136,8 +176,34 @@ def probe(name):
           f'/nx2/{name}/lfs-probe.txt back. Build again (make {name}) to take it out.')
 
 
-def install(name, sd, ftp, ttx, romfs):
+def romfs_file_count(path):
+    """How many files a RomFS image has (its tables only are read), or None if it can't be read."""
+    import mmap
+    import romfs as romfs_tool
+    try:
+        with open(path, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            return len(romfs_tool.files(mm))
+    except (OSError, ValueError, struct.error):
+        return None
+
+
+# Past this many files a romfs.bin needs the whole RomFS: stock kaiHEN lays a romfs.bin over the title's one range per file,
+# and a game of 186,000 files doesn't fit its view. The game's "Whole RomFS" setting on the console (Yes by default) puts
+# romfs.whole beside it, which a modified kaiHEN serves as the whole RomFS; stock kaiHEN ignores it.
+WHOLE_OVER = 10000
+
+
+def install(name, sd, ftp, ttx, romfs, images=(), layer=None):
+    """(images: RomFS images of this computer sent as the game's romfs.bin, in place of the one made from its dump; several
+    are combined into one (tools/romfs.py merge: each one's files over the ones before it of the same path, a game's update
+    over its base), made as it is sent, so no combined copy is written here. layer: a second RomFS image, sent apart as
+    romfs.layer.bin, which a modified kaiHEN lays over a whole romfs.bin (a game's update kept apart from its base, say), when
+    the game's "Whole RomFS" setting on the console is Yes, its default.)"""
     work, info = work_of(name)
+    images = list(images or ())
+    for given in images + ([layer] if layer else []):
+        if not os.path.isfile(given):
+            sys.exit(f'{given} isn\'t there')
     lfs = f'{ROOT}/build/{name}_lfs/exefs'
     nro = f'{ROOT}/out/{name}.nro'
     if not os.path.isfile(nro) or not os.path.isdir(lfs):
@@ -180,24 +246,48 @@ def install(name, sd, ftp, ttx, romfs):
                 f.storbinary(f'STOR {dst}', s)
             print(f'  {dst}')
         f.quit()
-    if not romfs:
-        print(f'the game\'s files are not sent (--romfs): {home}/romfs.bin is to be there already, one file (a port\'s install made it so)')
-        return
-    to = (sd.rstrip('/\\') + home + '/romfs.bin') if sd else f'ttx://{ttx}{home}/romfs.bin' if ttx else f'ftp://{ftp}{home}/romfs.bin'
     import nup as container
-    if info.get('switch2'):
-        import game2
-        ok = container.send_image(game2.image_of(info, print), to, parts=False)
-    else:
-        src = f'{work}/romfs.bin'
-        if not os.path.isfile(src):
-            sys.exit(f'{src} isn\'t there')
+
+    def put_image(src, dst):
+        to = (sd.rstrip('/\\') + dst) if sd else f'ttx://{ttx}{dst}' if ttx else f'ftp://{ftp}{dst}'
         if sd:
             shutil.copyfile(src, to)
-            ok = os.path.getsize(to) == os.path.getsize(src)
+            return os.path.getsize(to) == os.path.getsize(src)
+        with open(src, 'rb') as f:
+            return container.send(f, os.path.getsize(src), to, lambda _=None: None)  # (FTP calls it with each block sent)
+    ok, count = True, None
+    if layer:
+        print(f'the layer, {layer}: {home}/romfs.layer.bin')
+        ok = put_image(layer, f'{home}/romfs.layer.bin')
+    if len(images) > 1:
+        import romfs as romfs_tool
+        to = (sd.rstrip('/\\') + home + '/romfs.bin') if sd else f'ttx://{ttx}{home}/romfs.bin' if ttx else f'ftp://{ftp}{home}/romfs.bin'
+        print(f'the game\'s files: {len(images)} RomFS images combined into one, each over the ones before it')
+        combined = romfs_tool.merged(images)
+        count = len(combined)
+        ok = container.send_image(container.RomFS(combined), to, parts=False) and ok
+    elif images:
+        count = romfs_file_count(images[0])
+        print(f'the game\'s files, {images[0]} ({count if count is not None else "?"} files): {home}/romfs.bin')
+        ok = put_image(images[0], f'{home}/romfs.bin') and ok
+    elif romfs:
+        if info.get('switch2'):
+            import game2
+            to = (sd.rstrip('/\\') + home + '/romfs.bin') if sd else f'ttx://{ttx}{home}/romfs.bin' if ttx else f'ftp://{ftp}{home}/romfs.bin'
+            ok = container.send_image(game2.image_of(info, print), to, parts=False) and ok
         else:
-            f = open(src, 'rb')
-            ok = container.send(f, os.path.getsize(src), to, lambda _=None: None)  # (FTP calls it with each block sent)
+            src = f'{work}/romfs.bin'
+            if not os.path.isfile(src):
+                sys.exit(f'{src} isn\'t there')
+            count = romfs_file_count(src)
+            ok = put_image(src, f'{home}/romfs.bin') and ok
+    else:
+        print(f'the game\'s files are not sent (--romfs): {home}/romfs.bin is to be there already, one file (a port\'s install made it so)')
+        if not layer:
+            return
+    if (images or romfs) and (count or 0) > WHOLE_OVER:
+        print(f'NOTE: {count} files: past about {WHOLE_OVER}, a game starts with its own files only through the whole RomFS: its '
+              '"Whole RomFS" setting on the console (Yes by default) and a modified kaiHEN. Stock kaiHEN runs it without them.')
     print('done' if ok else 'the game\'s files did NOT arrive right')
 
 
@@ -310,17 +400,28 @@ def main():
         return None
     if len(a) >= 2 and a[0] == 'make':
         shown = {k: opt(f'--{k}') for k in ('title', 'version', 'author', 'icon')}
-        make(a[1], shown)
+        save_size = None
+        if '--save' in a:
+            i = a.index('--save')
+            if len(a) < i + 3:
+                sys.exit('--save <size> <journal>, as --save 16M 8M')
+            save_size = (size_of(a[i + 1]), size_of(a[i + 2]))
+            del a[i:i + 3]
+        make(a[1], shown, save_size)
     elif a and a[0] in ('tools', 'restore', 'options'):
         tools(opt('--sd'), opt('--ftp'))
     elif len(a) >= 2 and a[0] == 'probe':
         probe(a[1])
     elif len(a) >= 2 and a[0] == 'install':
         sd, ftp, ttx = opt('--sd'), opt('--ftp'), opt('--ttx')
+        images = []
+        while '--romfs-image' in a:
+            images.append(opt('--romfs-image'))
+        layer = opt('--layer')
         romfs = '--romfs' in a
         if bool(sd) == bool(ftp):
             sys.exit(__doc__)
-        install(a[1], sd, ftp, ttx, romfs)
+        install(a[1], sd, ftp, ttx, romfs, images, layer)
     else:
         sys.exit(__doc__)
 
