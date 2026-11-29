@@ -46,6 +46,12 @@ port, nothing relinked or translated. The game runs with its own graphics driver
 | A Switch game (it runs in the console's compatibility mode) | another Switch game with no Switch 2 Edition |
 | A native Switch 2 game | another native Switch 2 game |
 | A Switch 2 Edition | another Switch 2 Edition, or a native Switch 2 game when there is none |
+| A 32-bit Switch game | another 32-bit Switch game, or itself (see below) |
+
+A 32-bit Switch game can run only in place of a 32-bit title: the process is made from the installed title's description, and a
+64-bit one can't run 32-bit code (tried: the console closes the game with an error). Whether an installed title is 32-bit can't
+be read on the console yet, so such a game never runs in place of another title by itself (Automatic, at random): only in place
+of itself, or of a title chosen by hand in its settings, after a yellow note and then a red question.
 
 ## Use
 
@@ -65,7 +71,9 @@ in the window's "Which game". A game's update on the same card is built in.
 
 `make` takes the game's code and files from its dump (with its update built in, if given), builds its program, and with `--sd
 <drive>` or `--ftp <host[:port]>` puts it on the card: `/switch/nx2-layered/<name>.nro` and `/nx2/<name>/` (`exefs/` and
-`romfs.bin`). `install <name>` puts a made game on the card again. Two more programs go with it, in the same folder of the
+`romfs.bin`). `install <name>` puts a made game on the card again. `remake [<name> ...]` makes the programs again from what
+`make` left (no dump opened), and with `--sd` or `--ftp` puts only the programs on the card (the window's "Programs only, made
+again"). Two more programs go with it, in the same folder of the
 homebrew menu:
 
 - **Donor options**: for each game, the title it runs in place of (*Automatic*, *the title it is opened over*, *at random*, or *one
