@@ -26,6 +26,12 @@
 #define LFS_DISPLAY LFS_NAME  // (the game's name as the homebrew menu shows it, for the on-screen message; the short name if none)
 #endif
 
+#ifndef LFS_SERVICES
+#define LFS_SERVICES ""  // (the services its main.npdm uses, "name " each: given at the build; a donor that lacks one is warned of)
+#endif
+#ifndef LFS_SRS
+#define LFS_SRS 0u  // (the system resource size its main.npdm asks for: given at the build; a donor that keeps less isn't taken)
+#endif
 #ifndef LFS_ASPACE
 #define LFS_ASPACE -1  // (a 32-bit game's address space, from its main.npdm: given at the build for kind 4)
 #endif
@@ -72,7 +78,7 @@ static void none_of_kind(void) {
     snprintf(why, sizeof why, "This console has no title to run it in place of: it runs in place of %s%s. Insert any such game "
              "card and start it once from HOME (the console then knows it), or install such a game, and open this again.",
              LFS_KIND == 1 ? "a 64-bit compatibility-mode title" : LFS_KIND == 2 ? "a native title"
-             : LFS_KIND == 4 ? "a 32-bit compatibility-mode title (with the same address space)" : "an enhanced edition or a native title",
+             : LFS_KIND == 4 ? "a 32-bit compatibility-mode title (with the same address space)" : "an enhanced edition (a Switch game with its edition for the newer console installed)",
              cfg.self ? "" : " other than the game itself (Donor options)");
 }
 // The donor, by the options; 0 if there is none (`why` says why).
@@ -89,7 +95,11 @@ static u64 pick(void) {
         if (!allowed(d, 0)) {
             if (never_donor(d)) snprintf(why, sizeof why, "%s is never used as a title to run a game in place of. Choose another.", what);
             else if (is_self(d)) snprintf(why, sizeof why, "%s is the game itself, which Donor options say it may not replace.", what);
-            else snprintf(why, sizeof why, "%s is %s title, and %s %s Open it over another title, or change Donor options.", what,
+            else if (!srs_fits(d))
+                snprintf(why, sizeof why, "%s keeps %lld KB of system memory for a game's process, and %s needs %u KB: in its place it "
+                         "would close as it starts. Choose a title that keeps as much (the list of titles shows only those).", what,
+                         title_srs(d) >> 10, LFS_DISPLAY, (unsigned)(LFS_SRS >> 10));
+            else snprintf(why, sizeof why, "%s is a title of this kind: %s; and %s %s Open it over another title, or change Donor options.", what,
                           kind_of_title(d), LFS_DISPLAY, kind_rule(LFS_KIND));
             return 0;
         }
@@ -436,6 +446,40 @@ static int move_in(u64 folder_id) {
     if (exists(from) && !rename(from, to)) say("romfs.layer.bin moved in too: laid over romfs.bin\n");
     snprintf(from, sizeof from, HOME "/romfs"), snprintf(to, sizeof to, "%s/romfs", at);
     if (is_dir(from) && !rename(from, to)) say("romfs/ (loose files, mods) moved in too: laid over the game's files\n");
+    // (with Whole RomFS, the modified kaiHEN also serves the title's main.npdm with the game's own system resource size, named by
+    // an empty file in its exefs folder: main.npdm.srs.<8 hex digits>. Any left there before is taken out first)
+    if (cfg.whole) {
+        char ex[300], name[400];
+        snprintf(ex, sizeof ex, "%s/exefs", at);
+        DIR *d = opendir(ex);
+        if (d) {
+            struct dirent *e;
+            while ((e = readdir(d)))
+                if (!strncmp(e->d_name, "main.npdm.srs.", 14)) {
+                    snprintf(name, sizeof name, "%s/%s", ex, e->d_name);
+                    remove(name);
+                }
+            closedir(d);
+        }
+        snprintf(name, sizeof name, "%s/main.npdm.srs.%08x", ex, (unsigned)LFS_SRS);
+        FILE *mark = fopen(name, "w");
+        if (mark && !fclose(mark)) say("main.npdm's system resource size: the game's own, %u KB (served by the modified kaiHEN)\n",
+                                       (unsigned)(LFS_SRS >> 10));
+        else say("main.npdm's system resource size couldn't be set: the title's own is used\n");
+    }
+    // (the name filter without its service: when the game has a copy of its sdk made so (tools/layered.py, ngc_sdk) and its Donor
+    // options say so (the default), that copy is moved in as the game's sdk, and the game's own set aside as sdk.nx2 beside it;
+    // only renames on the card. Put back moves them back (stand_in_out, lfs_core.h).)
+    char ngc_sdk[300], sdk[400], aside[400];
+    snprintf(ngc_sdk, sizeof ngc_sdk, HOME "/ngc-sdk.nso");
+    snprintf(sdk, sizeof sdk, "%s/exefs/sdk", at), snprintf(aside, sizeof aside, "%s/exefs/sdk.nx2", at);
+    if (cfg.ngc && exists(ngc_sdk) && exists(sdk) && !exists(aside)) {
+        if (rename(sdk, aside)) say("the name filter couldn't be put in (the game's sdk wasn't set aside): the console's is used\n");
+        else if (rename(ngc_sdk, sdk)) {
+            rename(aside, sdk);  // (back as it was)
+            say("the name filter couldn't be put in: the console's is used\n");
+        } else say("the name filter: the game's sdk with a filter that needs no service (Donor options: Name filter stand-in)\n");
+    }
     say("the game's code and files are in %s\n", at);
     return 0;
 }
@@ -449,7 +493,7 @@ int main(int argc, char **argv) {
     pad_start();
     const int b_held = (padGetButtons(&pad) & HidNpadButton_B) != 0;  // (B held as it opens: the settings, even if not asked for)
     FILE *me = fopen(HOME "/direct.txt", "w");  // (which game this folder's direct program is, for Donor options)
-    if (me) fprintf(me, "%016llx %d %s\nsave %llu %llu\naspace %d\n", (unsigned long long)LFS_TITLE, LFS_KIND, LFS_DISPLAY, LFS_SAVE, LFS_JOURNAL, LFS_ASPACE),
+    if (me) fprintf(me, "%016llx %d %s\nsave %llu %llu\naspace %d\nsrs %u\n", (unsigned long long)LFS_TITLE, LFS_KIND, LFS_DISPLAY, LFS_SAVE, LFS_JOURNAL, LFS_ASPACE, LFS_SRS),
                 fclose(me);
     if (put_back() < 0) {
         say("what an earlier start moved couldn't all be put back: nothing more is done\n");
@@ -518,6 +562,7 @@ int main(int argc, char **argv) {
     if ((host >> 56) == 0x04 && has(base01(host))) host = base01(host);  // (an enhanced edition: its 01 record)
     lfs_host = host;
     lfs_aspace = LFS_ASPACE;
+    lfs_srs = cfg.whole ? 0 : LFS_SRS;  // (with Whole RomFS the modified kaiHEN gives the game its own size: no title is left out)
     lfs_self = LFS_TITLE;
     say("titles on the console (with any game card it knows): %d; this program was started over %016llx\n", lfs_n, (unsigned long long)host);
     // The settings, before anything is moved: unless "don't show this again" was checked (then B held shows them). Whatever keeps
@@ -526,11 +571,11 @@ int main(int argc, char **argv) {
     static Game g;
     snprintf(g.folder, sizeof g.folder, "%s", LFS_NAME);
     snprintf(g.name, sizeof g.name, "%s", LFS_DISPLAY);
-    g.title = LFS_TITLE, g.kind = LFS_KIND, g.save = need_save, g.journal = need_journal;
+    g.title = LFS_TITLE, g.kind = LFS_KIND, g.save = need_save, g.journal = need_journal, g.srs = LFS_SRS;
     screen_mark = 'p';
     static char reason[700];
     reason[0] = 0;
-    u64 donor = 0, warned = 0, warned_bits = 0, bits_yes = 0;  // (bits_yes: the donor the red question was answered yes for)  // (warned: the donor whose small save was said; + then starts it all the same)
+    u64 donor = 0, warned = 0, warned_bits = 0, bits_yes = 0, warned_svc = 0;  // (bits_yes: the donor the red question was answered yes for)  // (warned: the donor whose small save was said; + then starts it all the same)
     char dname[256] = {0};
     for (;;) {
         if (cfg.ask || b_held || show || reason[0]) {
@@ -589,6 +634,25 @@ int main(int argc, char **argv) {
                      "journal %llu KB). The game saves into it and can't make it larger: saving may fail, or the game may close when "
                      "it saves. Y enlarges it (it asks first); + starts it all the same; or choose another title above.", dname, (unsigned long long)(sz >> 10),
                      (unsigned long long)(jn >> 10), (unsigned long long)(need_save >> 10), (unsigned long long)(need_journal >> 10));
+            continue;
+        }
+        // (the services the game uses that the title doesn't allow its process: it runs with that title's main.npdm, and is refused
+        // them, which may close it when it uses one. Said once for the title, as the save; not known when its main.npdm can't be
+        // read, as a game card that isn't in)
+        const char *allowed = is_self(donor) ? NULL : title_services(donor);
+        // (ngc:u not needed with the game's sdk whose name filter needs no service, when it has one and Donor options say so)
+        static char allowed_ngc[1100];
+        if (allowed && cfg.ngc && exists(HOME "/ngc-sdk.nso")) {
+            snprintf(allowed_ngc, sizeof allowed_ngc, "%s ngc:u", allowed);
+            allowed = allowed_ngc;
+        }
+        static char missing_svc[400];
+        if (allowed && donor != warned_svc && services_missing(LFS_SERVICES, allowed, missing_svc, sizeof missing_svc)) {
+            warned_svc = donor;
+            say("services the game uses that %016llx doesn't allow: %s\n", (unsigned long long)donor, missing_svc);
+            snprintf(reason, sizeof reason, "Careful: %s doesn't allow services this game uses: %s. The game runs with that title's "
+                     "permissions, so it is refused them, and it may close with an error when it uses one (ngc:u, for one, is the "
+                     "check of a name as it is entered). + starts it all the same; or choose another title above.", dname, missing_svc);
             continue;
         }
         // (its size not known at all: said once, as above, for the title it is to save into)

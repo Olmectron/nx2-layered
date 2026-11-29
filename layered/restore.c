@@ -258,11 +258,14 @@ static int put_orphan(const Item *i) {
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)i->folder);
     int bad = 0;
     snprintf(from, sizeof from, "%s/exefs", at), snprintf(to, sizeof to, "%s/%s/exefs", i->root, i->game);
+    snprintf(to, sizeof to, "%s/%s", i->root, i->game);
+    stand_in_out(from, to);  // (the launcher's additions to the game's code, out first)
+    snprintf(to, sizeof to, "%s/%s/exefs", i->root, i->game);
     if (is_dir(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.bin", at), snprintf(to, sizeof to, "%s/%s/romfs.bin", i->root, i->game);
     if (exists(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/%s/romfs.whole", i->root, i->game);  // (its mark)
-    if (exists(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    if (exists(from) && (exists(to) ? remove(from) : rename(from, to))) say("  %s not moved back to %s\n", from, to), bad = 1;  // (an empty mark)
     snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/%s/romfs.layer.bin", i->root, i->game);
     if (exists(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs", at), snprintf(to, sizeof to, "%s/%s/romfs", i->root, i->game);  // (its loose files)

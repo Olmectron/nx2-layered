@@ -43,15 +43,16 @@ port, nothing relinked or translated. The game runs with its own graphics driver
 
 | The game | Runs in place of |
 |---|---|
-| A Switch game (it runs in the console's compatibility mode) | another Switch game with no Switch 2 Edition |
+| A Switch game (it runs in the console's compatibility mode) | another 64-bit Switch game with no Switch 2 Edition |
 | A native Switch 2 game | another native Switch 2 game |
-| A Switch 2 Edition | another Switch 2 Edition, or a native Switch 2 game when there is none |
-| A 32-bit Switch game | another 32-bit Switch game, or itself (see below) |
+| A Switch 2 Edition | another Switch 2 Edition |
+| A 32-bit Switch game | another 32-bit Switch game of the same address space, or itself |
 
 A 32-bit Switch game can run only in place of a 32-bit title: the process is made from the installed title's description, and a
-64-bit one can't run 32-bit code (tried: the console closes the game with an error). Whether an installed title is 32-bit can't
-be read on the console yet, so such a game never runs in place of another title by itself (Automatic, at random): only in place
-of itself, or of a title chosen by hand in its settings, after a yellow note and then a red question.
+64-bit one can't run 32-bit code (tried: the console closes the game with an error). Whether an installed title is 32 or 64-bit
+is read on the console (its `main.npdm`, through kaiHEN), game cards included, and shown in the settings before a start. A title
+whose description can't be read (its game card isn't in) is taken as 64-bit; a 32-bit game runs in place of one only when it is
+chosen by hand, after a yellow note and then a red question.
 
 ## Use
 
@@ -78,7 +79,8 @@ homebrew menu:
 
 - **Donor options**: for each game, the title it runs in place of (*Automatic*, *the title it is opened over*, *at random*, or *one
   title* chosen from those of the right kind), its **save slot** (1 to 9), whether it may run in place of its own installed copy,
-  **Whole RomFS**, and whether its program shows its settings before it starts.
+  **Whole RomFS**, whether its program shows its settings before it starts, and, as an advanced option, the **name filter
+  stand-in** (below).
 - **Put back and restore saves**: puts back a game left in a title's place, that title's own mods and its own saves, with
   progress on screen. It can also put a title's saves back the way they were before any game ran in its place (after copying
   what it has now to `.donor-saves/<title>/before-restore/`; it asks first).
@@ -123,6 +125,16 @@ insert it, close the title from HOME, and open that game.
 
 - The game runs with the installed title's description (its `main.npdm`, which the console checks and can't be replaced): its
   permissions, its memory, its main thread. A game that asks for something that title doesn't have may not start.
+- **The memory the console keeps for the game's process** (its system resource size): with Whole RomFS and the modified kaiHEN,
+  the game gets its own (the fork serves the title's `main.npdm` with the game's size, and nothing else of it changed). With
+  Whole RomFS set to No, a title that keeps less than the game asks for isn't chosen, since a game that asks for more closes as it
+  starts: with stock kaiHEN, set it to No for such a game.
+- **Services**: before a start, the settings say when the title doesn't allow services the game uses (each `main.npdm` lists
+  them). The game may then close with an error when it uses one; **+** starts it all the same.
+- **The name filter**: a game that checks a name as it is entered (the console's profanity filter) closes there in place of a
+  title that doesn't allow that filter. `make` gives such a game a copy of its own `sdk` whose filter needs no service and lets
+  every name through, and the game runs with it when Donor options' **Name filter stand-in** (advanced) is **Yes**, the default.
+  Put back gives the game's own `sdk` back. The services warning then leaves the filter out.
 - **The title's save is the size that title's own data asks for**, and the game can't make it larger. When it is smaller than the
   game's, the settings say so (saving may fail, or the game may close when it saves), and the automatic choices prefer a title
   with a save large enough.
@@ -139,6 +151,7 @@ insert it, close the title from HOME, and open that game.
 | `/nx2/<name>/card-check.txt` | Written when the program asks for a game card: what the console said of that title. If the title is a digital game and it still asked for its card (a false positive), close the title, open that game from HOME (it starts yours), and send this file |
 | `/nx2/restore-log.txt` | What Put back and restore saves did |
 | `/kaihen/layeredfs/status.txt` | Written by kaiHEN when a game starts: the folder the last game's code and files were read from |
+| `/nx2/.npdm/<title>.npdm` | A copy of each title's description, as it was read (its kind, memory and services come from it) |
 
 Send them with a report. A game's files kept by nx2-relink (`/nx2-relink/<name>/`) are offered to be moved to `/nx2/` the first
 time its program (or Donor options) is opened.

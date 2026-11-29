@@ -38,7 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\',
 sys.path.insert(0, f'{ROOT}/tools')
 import devkit as B  # noqa: E402  (the compiler and its flags)
 
-VERSION = '0.1.3'  # (nx2-layered's: its programs show it)
+VERSION = '0.1.4'  # (nx2-layered's: its programs show it)
 MODULES = ['rtld', 'main'] + [f'subsdk{k}' for k in range(10)] + ['sdk']
 
 
@@ -80,6 +80,141 @@ def save_given(name, given=None):
     return None
 
 
+def nso_imports(path):
+    """The names a module (an NSO) imports: its dynamic symbols with no section. [] if it can't be read."""
+    import nso as nso_tool
+    try:
+        d = open(path, 'rb').read()
+        if d[:4] != b'NSO0':
+            return []
+        flags = struct.unpack_from('<I', d, 0xC)[0]
+        segs = []
+        for i in range(3):
+            fo, mo, ds = struct.unpack_from('<III', d, 0x10 + i * 0x10)
+            cs = struct.unpack_from('<I', d, 0x60 + i * 4)[0]
+            raw = d[fo:fo + cs]
+            segs.append((mo, bytes(nso_tool.lz4_block(raw, ds)) if flags & (1 << i) else raw))
+        image = bytearray(max(mo + len(b) for mo, b in segs))
+        for mo, b in segs:
+            image[mo:mo + len(b)] = b
+        mod0 = struct.unpack_from('<I', image, 4)[0]
+        at, tags = mod0 + struct.unpack_from('<i', image, mod0 + 4)[0], {}
+        while True:
+            tag, val = struct.unpack_from('<qQ', image, at)
+            if tag == 0:
+                break
+            tags.setdefault(tag, val)
+            at += 16
+        strtab, symtab = tags[5], tags[6]
+        out = []
+        for k in range((strtab - symtab) // 24):
+            name_off, info, other, shndx = struct.unpack_from('<IBBH', image, symtab + k * 24)
+            if shndx == 0 and name_off:
+                out.append(image[strtab + name_off:image.index(b'\0', strtab + name_off)].decode('ascii', 'replace'))
+        return out
+    except (OSError, KeyError, ValueError, IndexError, struct.error):  # (a table this doesn't read: taken as none)
+        return []
+
+
+# The name filter without its service: a game whose main imports ProfanityFilter::Initialize (nn::ngc), run in place of a title
+# that doesn't allow ngc:u, closes when it opens the filter (as a name is entered; 2026-11-29). make writes a copy of the game's
+# sdk whose filter answers without the service (ngc_sdk below), put on the card with it (/nx2/<name>/ngc-sdk.nso); the launcher
+# puts it in place of the game's sdk when the game's Donor options say so (the default; an advanced option), and Put back gives
+# the game's own back. (A module of its own in a spare subsdk slot was tried first: the console never ran one put there.)
+NGC_INIT = '_ZN2nn3ngc15ProfanityFilter10InitializeEPvm'
+_RET0 = [0x52800000, 0xD65F03C0]  # mov w0, #0 ; ret (success; GetContentVersion: 0)
+_CHECK = [0xB4000084, 0xB800443F, 0xF1000484, 0x54FFFFC1, *_RET0]  # each word's result 0 (not profane), then success
+_MASK = [0xB4000041, 0xB900003F, *_RET0]  # no word masked (*count = 0), then success
+NGC_PATCHES = {
+    '_ZN2nn3ngc15ProfanityFilter10InitializeEPvm': _RET0,
+    '_ZN2nn3ngc15ProfanityFilter10InitializeEPvmb': _RET0,
+    '_ZN2nn3ngc15ProfanityFilter17GetContentVersionEv': _RET0,
+    '_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKcm': _CHECK,
+    '_ZN2nn3ngc15ProfanityFilter19CheckProfanityWordsEPjjPPKDsm': _CHECK,
+    '_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPcj': _MASK,
+    '_ZN2nn3ngc15ProfanityFilter24MaskProfanityWordsInTextEPiPDsj': _MASK,
+}
+
+
+def ngc_sdk(src, dst):
+    """A copy of the sdk NSO src at dst whose ProfanityFilter never opens ngc:u: Initialize answers success, the checks find no
+    word profane (the other two checks and masks, and Finalize, come to these or see the filter as never opened). The
+    functions are found by the sdk's own dynamic symbols; its text is written uncompressed with its hash renewed, the rest as it
+    was. False (and nothing written) for an sdk without them."""
+    import hashlib
+    import nso as nso_tool
+    d = open(src, 'rb').read()
+    if d[:4] != b'NSO0':
+        return False
+    flags = struct.unpack_from('<I', d, 0xC)[0]
+    raw, seg = [], []
+    for i in range(3):
+        fo, mo, ds = struct.unpack_from('<III', d, 0x10 + i * 0x10)
+        cs = struct.unpack_from('<I', d, 0x60 + i * 4)[0]
+        raw.append(d[fo:fo + cs])
+        seg.append((mo, bytes(nso_tool.lz4_block(raw[i], ds)) if flags & (1 << i) else raw[i]))
+    image = bytearray(max(m + len(x) for m, x in seg))
+    for m, x in seg:
+        image[m:m + len(x)] = x
+    try:
+        mod0 = struct.unpack_from('<I', image, 4)[0]
+        at, tags = mod0 + struct.unpack_from('<i', image, mod0 + 4)[0], {}
+        while True:
+            tag, value = struct.unpack_from('<qQ', image, at)
+            at += 16
+            if tag == 0:
+                break
+            tags.setdefault(tag, value)
+        strtab, symtab = tags[5], tags[6]
+        found = {}
+        for k in range((strtab - symtab) // 24):
+            name_off, _, _, shndx, value, size = struct.unpack_from('<IBBHQQ', image, symtab + k * 24)
+            sym = image[strtab + name_off:image.index(b'\0', strtab + name_off)].decode('ascii', 'replace')
+            if sym in NGC_PATCHES and shndx:
+                found[sym] = (value, size)
+    except (KeyError, ValueError, IndexError, struct.error):
+        return False
+    text = bytearray(seg[0][1])
+    if set(found) != set(NGC_PATCHES):
+        return False
+    for sym, words in NGC_PATCHES.items():
+        value, size = found[sym]
+        code = struct.pack('<%dI' % len(words), *words)
+        if (size and len(code) > size) or value + len(code) > len(text):
+            return False
+        text[value:value + len(code)] = code
+    out = bytearray(d[:0x100])
+    parts, offset = [bytes(text), raw[1], raw[2]], 0x100
+    for i, part in enumerate(parts):
+        struct.pack_into('<I', out, 0x10 + i * 0x10, offset)
+        struct.pack_into('<I', out, 0x60 + i * 4, len(part))
+        offset += len(part)
+    struct.pack_into('<I', out, 0xC, flags & ~1)
+    out[0xA0:0xC0] = hashlib.sha256(bytes(text)).digest()
+    open(dst, 'wb').write(bytes(out) + b''.join(parts))
+    return True
+
+
+def npdm_services(d):
+    """The services a main.npdm lets its process use: the client names of its ACI's service access control. A game run in
+    place of another title is allowed its donor's only, and one it is refused may close it (a game checking a name with ngc:u
+    closed right after the name was entered); the launcher compares the two lists before it starts (lfs_donor.h)."""
+    if d[:4] != b'META' or len(d) < 0x80:
+        return []
+    aci_off, aci_size = struct.unpack_from('<II', d, 0x70)
+    aci = d[aci_off:aci_off + aci_size]
+    if aci[:4] != b'ACI0':
+        return []
+    sac_off, sac_size = struct.unpack_from('<II', aci, 0x28)
+    raw, at, out = aci[sac_off:sac_off + sac_size], 0, []
+    while at < len(raw):
+        n = (raw[at] & 7) + 1
+        if not raw[at] & 0x80:
+            out.append(raw[at + 1:at + 1 + n].decode('ascii', 'replace'))
+        at += 1 + n
+    return out
+
+
 def make(name, shown=None, save_size=None):
     """(What the homebrew menu shows: the game's own name, maker, version and icon, as its dump has them (an NSP always has them; a
     NUP container of the newer kind too), or what is given; the port's own way, tools/build.py.)"""
@@ -99,6 +234,14 @@ def make(name, shown=None, save_size=None):
             sys.exit(f'{name}: a 32-bit game of a Switch 2? Not a kind this tool knows.')
         kind, aspace = 4, (d[0x0C] >> 1) & 7
         print(f'{name}: a 32-bit game (address space {aspace}): it runs in place of a 32-bit Switch title only, with the same address space')
+    # its system resource size (main.npdm's word at 0x14): the memory the kernel keeps for its process. It runs with its donor's
+    # main.npdm, so a title that keeps less isn't taken (lfs_donor.h, srs_fits): one asking for 16 MB closed at once in place of a
+    # title that keeps none
+    srs = struct.unpack_from('<I', d, 0x14)[0] if d[:4] == b'META' else 0
+    if srs:
+        print(f'{name}: needs {srs >> 20} MB of system resources: it runs in place of a title that keeps as much only')
+    services = npdm_services(d)
+    print(f'{name}: uses {len(services)} services; a title that doesn\'t allow one of them is warned of before it starts')
     # the game's code, and a stub for each module name it hasn't (the donor's of that name is then left out)
     lfs = f'{ROOT}/build/{name}_lfs/exefs'
     if os.path.isdir(lfs):
@@ -128,8 +271,18 @@ def make(name, shown=None, save_size=None):
     cflags, _ = B.target_flags('switch2')
     elf = f'{obj}/launcher.elf'
     B.run([B.GCC, *B.ARCH, '-O2', '-Wall', *cflags, f'-DLFS_NAME="{name}"', f'-DLFS_DISPLAY="{display}"', f'-DLFS_TITLE=0x{title:016x}ull',
-           f'-DLFS_KIND={kind}', f'-DLFS_ASPACE={aspace}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
-    open(f'{obj}/direct.txt', 'w', encoding='utf-8').write(f'{title:016x} {kind} {display}\nsave {save[0]} {save[1]}\naspace {aspace}\n')  # (for Donor options)
+           f'-DLFS_KIND={kind}', f'-DLFS_ASPACE={aspace}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'-DLFS_SRS={srs}u', '-DLFS_SERVICES="' + ''.join(s + ' ' for s in services) + '"', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
+    for old in ('ngc-stand-in.nso', 'ngc-sdk.nso'):  # (the name filter without its service, made anew; and the first try's)
+        if os.path.isfile(f'{obj}/{old}'):
+            os.remove(f'{obj}/{old}')
+    if NGC_INIT in nso_imports(f'{work}/exefs/main'):
+        if ngc_sdk(f'{work}/exefs/sdk', f'{obj}/ngc-sdk.nso'):
+            print(f'{name}: it opens the console\'s name filter (ngc): a copy of its sdk whose filter needs no service is made '
+                  '(Donor options, advanced)')
+        else:
+            print(f'NOTE: {name} opens the console\'s name filter (ngc), but its sdk isn\'t one this patches: in place of a title '
+                  'that doesn\'t allow ngc:u it may close as a name is entered')
+    open(f'{obj}/direct.txt', 'w', encoding='utf-8').write(f'{title:016x} {kind} {display}\nsave {save[0]} {save[1]}\naspace {aspace}\nsrs {srs}\n')  # (for Donor options)
     nacp = f'{obj}/launcher.nacp'
     named = shown.get('title') or info.get('title') or name
     maker = shown.get('author') or info.get('author')
@@ -213,6 +366,9 @@ def install(name, sd, ftp, ttx, romfs, images=(), layer=None):
     direct = f'{ROOT}/build/{name}_lfs/direct.txt'
     if os.path.isfile(direct):
         files.append((direct, f'{home}/direct.txt'))
+    ngc = f'{ROOT}/build/{name}_lfs/ngc-sdk.nso'  # (its sdk with the name filter needing no service, for a game that opens it)
+    if os.path.isfile(ngc):
+        files.append((ngc, f'{home}/ngc-sdk.nso'))
     files += build_tools()  # (Put back and restore saves, and Donor options: the same for every game)
     if sd:
         root = sd.rstrip('/\\') + '/'

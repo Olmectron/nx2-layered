@@ -34,6 +34,8 @@ static void read_games(void) {
             if (fgets(line, sizeof line, f) && sscanf(line, "save %llu %llu", &sv, &jn) == 2) g->save = sv, g->journal = jn;
             g->aspace = -1;
             if (fgets(line, sizeof line, f)) sscanf(line, "aspace %d", &g->aspace);
+            g->srs = 0;
+            if (fgets(line, sizeof line, f)) sscanf(line, "srs %u", &g->srs);
             n_games++;
         }
         fclose(f);

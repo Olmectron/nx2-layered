@@ -12,6 +12,7 @@ typedef struct {
     DonorCfg cfg;
     u64 save, journal;  // (what the game's save asks for: direct.txt's second line, or the build's; 0 0 if not known)
     int aspace;         // (a 32-bit game's address space: direct.txt's third line; -1 if not known)
+    u32 srs;            // (its system resource size: direct.txt's fourth line; 0 if none or not known)
 } Game;
 
 static char screen_mark = 'g';
@@ -63,7 +64,7 @@ static Cand cands[256];
 static int n_cands;
 static void read_cands(const Game *g) {
     n_cands = 0;
-    lfs_aspace = g->aspace;
+    lfs_aspace = g->aspace, lfs_srs = g->cfg.whole ? 0 : g->srs;  // (Whole RomFS: the modified kaiHEN gives its own size)
     lfs_self = g->title, lfs_by_hand = 1;  // (this list is for choosing one by hand)
     for (int pass = 0; pass < (g->kind == 3 ? 2 : 1); pass++)
         for (int k = 0; k < lfs_n && n_cands < 256; k++) {
@@ -251,6 +252,16 @@ static int runs_as_itself(const Game *g) {
     if (g->cfg.mode == MODE_AUTO || g->cfg.mode == MODE_CURRENT) return g->cfg.self && lfs_host && !((lfs_host ^ g->title) & same);
     return 0;
 }
+// the title the game would run in place of, as far as the settings tell before it starts: the chosen one, or the one the program
+// was opened over when it is of the right kind (automatic and "the title it is opened over" take it first); 0 when it is picked
+// as the game starts (at random, or another title)
+static u64 predicted_donor(const Game *g) {
+    if (g->cfg.mode == MODE_TITLE) return g->cfg.title;
+    if ((g->cfg.mode == MODE_AUTO || g->cfg.mode == MODE_CURRENT) && lfs_host && of_kind(g->kind, lfs_host, 0) &&
+        (g->cfg.self || ((lfs_host ^ g->title) & 0x00FFFFFFFFFFF000ull)))
+        return lfs_host;
+    return 0;
+}
 // whether a slot has a save of any user on the card
 static int slot_used(const Game *g, int slot) {
     char p[200];
@@ -334,14 +345,16 @@ static int ask_yes(char mark_, const char *title, const char *body, const char *
 
 // The screen. starting: a direct program's, before it starts the game (+, or A on Start, start it; B leaves); else Donor
 // options' (B goes back). Returns 1 if the game is to be started.
-enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_ASK, ROW_START };
+enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_NGC, ROW_ASK, ROW_START };
 static int settings_screen(Game *g, int starting, const char *reason) {
     // (the rows shown, in order. The screen before a start leaves out whether the game may run in place of itself: Donor options
     // sets it, Yes by default; it has the Start button instead)
     int list[7], rows = 0;
     list[rows++] = ROW_MODE, list[rows++] = ROW_TITLE, list[rows++] = ROW_SLOT;
     if (!starting) list[rows++] = ROW_SELF;
-    list[rows++] = ROW_WHOLE, list[rows++] = ROW_ASK;
+    list[rows++] = ROW_WHOLE;
+    if (!starting) list[rows++] = ROW_NGC;  // (advanced: Donor options only)
+    list[rows++] = ROW_ASK;
     if (starting) list[rows++] = ROW_START;
     int at = starting ? rows - 1 : 0;  // (an index in list)
     const char *saved = NULL;
@@ -390,6 +403,8 @@ static int settings_screen(Game *g, int starting, const char *reason) {
             g->cfg.slot = (g->cfg.slot - 1 + (left ? 8 : 1)) % 9 + 1;
         } else if (cur == ROW_SELF && (left || right)) {
             g->cfg.self = !g->cfg.self;
+        } else if (cur == ROW_NGC && (left || right)) {
+            g->cfg.ngc = !g->cfg.ngc;
         } else if (cur == ROW_WHOLE && (left || right)) {
             g->cfg.whole = !g->cfg.whole;
         } else if (cur == ROW_ASK && (left || right)) {
@@ -411,12 +426,14 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         if (is_itself)  // (the same game is installed, and it is the one taken: said, with what is recommended for its saves)
             text(48, 112, "The same game is installed: it runs in place of itself. Recommended: the console's saves.", 2, C_OK, 0);
         else text(48, 112, kind_rule(g->kind), 2, C_DIM, 0);
-        const char *labels[7] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
-                                 "May run in place of itself", "Whole RomFS", "Don't show this again", ""};
-        char values[7][128];
+        const char *labels[8] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
+                                 "May run in place of itself", "Whole RomFS", "Name filter stand-in (advanced)",
+                                 "Don't show this again", ""};
+        char values[8][128];
         snprintf(values[ROW_MODE], sizeof values[0], "< %s >", mode_short[g->cfg.mode]);
-        if (g->cfg.title)  // (said when it can't start now: its card out, or not downloaded)
-            snprintf(values[ROW_TITLE], sizeof values[0], "%.70s%s", title_name(g->cfg.title), usable(g->cfg.title) ? "" : "  (not here now)");
+        if (g->cfg.title)  // (said when it can't start now: its card out, or not downloaded; and its kind, 32 or 64-bit read)
+            snprintf(values[ROW_TITLE], sizeof values[0], "%.40s (%s)%s", title_name(g->cfg.title), kind_of_title(g->cfg.title),
+                     usable(g->cfg.title) ? "" : "  (not here now)");
         else snprintf(values[ROW_TITLE], sizeof values[0], "none yet (A: choose)");
         if (is_itself && !g->cfg.selfsave) snprintf(values[ROW_SLOT], sizeof values[0], "< The console's saves (recommended) >");
         else if (is_itself)
@@ -424,9 +441,11 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         else snprintf(values[ROW_SLOT], sizeof values[0], "< Slot %d - %s >", g->cfg.slot, used[g->cfg.slot] ? "has a save" : "empty");
         snprintf(values[ROW_SELF], sizeof values[0], "< %s >", g->cfg.self ? "Yes" : "No");
         snprintf(values[ROW_WHOLE], sizeof values[0], "< %s >", g->cfg.whole ? "Yes" : "No");
+        snprintf(values[ROW_NGC], sizeof values[0], "< %s >", g->cfg.ngc ? "Yes" : "No");
         values[ROW_ASK][0] = values[ROW_START][0] = 0;
         int y = 140;
-        for (int i = 0; i < rows; i++, y += 60) {
+        const int step = rows > 6 ? 54 : 60;
+        for (int i = 0; i < rows; i++, y += step) {
             const int k = list[i];
             if (k == ROW_START) {  // (the button: the accent's colour, its frame brighter when it has the focus)
                 if (i == at) round_box(44, y - 4, W - 88, 60, 14, C_TEXT);
@@ -477,6 +496,11 @@ static int settings_screen(Game *g, int starting, const char *reason) {
             snprintf(help, sizeof help, "Yes (the default): the game may run in place of its own installed copy. Run so, it gets that "
                      "copy's installed update, add-on content and saves, which may not match the version on the card (colours or "
                      "files can come out wrong). No: only other titles.");
+        else if (cur == ROW_NGC)
+            snprintf(help, sizeof help, "Yes (the default): a game that opens the console's name filter (ngc, as a name is "
+                     "entered) runs with a copy of its sdk whose filter needs no service and lets every name through. In place of a "
+                     "title that doesn't allow that filter, the game would else close with an error. Only games whose code opens it "
+                     "have the copy. No: the console's own filter.");
         else if (cur == ROW_WHOLE)
             snprintf(help, sizeof help, "Yes (the default): the game's files are served as its whole RomFS, in place of the title's own, "
                      "which a game of many files needs to start with its own files. This takes a modified kaiHEN (a fork); without it, "
@@ -490,6 +514,13 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         else if (is_itself)
             snprintf(help, sizeof help, "Starts the game in place of itself (its installed copy), with save slot %d: the console's saves "
                      "are copied aside, the slot's put in their place, and it is started.", g->cfg.selfsave);
+        else if (predicted_donor(g))  // (the title it runs in place of, with its kind: 32 or 64-bit, as its main.npdm says)
+            snprintf(help, sizeof help, "In place of %.60s (%s). Starts the game with these settings: its code and files are put in "
+                     "place of that title, its saves (the slot above) in that title's, and the title is started.%s",
+                     title_name(predicted_donor(g)), kind_of_title(predicted_donor(g)),
+                     lfs_save_note == 1 ? " (How large a save it needs was taken from its saves on the card: its dump has no control data.)"
+                     : lfs_save_note == 2 ? " How large a save it needs isn't known: a title with a small save may make it close when it saves."
+                     : "");
         else
             snprintf(help, sizeof help, "Starts the game with these settings: its code and files are put in place of the chosen title, "
                      "its saves (the slot above) in that title's, and the title is started.%s",
