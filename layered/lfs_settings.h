@@ -11,6 +11,7 @@ typedef struct {
     int kind;
     DonorCfg cfg;
     u64 save, journal;  // (what the game's save asks for: direct.txt's second line, or the build's; 0 0 if not known)
+    int aspace;         // (a 32-bit game's address space: direct.txt's third line; -1 if not known)
 } Game;
 
 static char screen_mark = 'g';
@@ -62,6 +63,8 @@ static Cand cands[256];
 static int n_cands;
 static void read_cands(const Game *g) {
     n_cands = 0;
+    lfs_aspace = g->aspace;
+    lfs_self = g->title, lfs_by_hand = 1;  // (this list is for choosing one by hand)
     for (int pass = 0; pass < (g->kind == 3 ? 2 : 1); pass++)
         for (int k = 0; k < lfs_n && n_cands < 256; k++) {
             const u64 d = lfs_ids[k];
@@ -111,7 +114,8 @@ static void pick_title(Game *g) {
             if (k == at) fill(48, y + 10, 6, 36, C_ACCENT);
             text(72, y + 9, title_name(c->id), 2, C_TEXT, 70);
             char s[160];
-            snprintf(s, sizeof s, "%s  -  %s%s%s", kind_of_title(c->id), c->small ? "SAVE TOO SMALL  -  " : "",
+            snprintf(s, sizeof s, "%s%s  -  %s%s%s", kind_of_title(c->id),
+                     g->kind == 4 && !c->self && bits_unknown(c->id) ? ", 32-bit? can't tell" : "", c->small ? "SAVE TOO SMALL  -  " : "",
                      c->state == 0 ? "installed" : c->state == 1 ? "game card, in" : "not here now: card not in, or not downloaded (it will be asked for)",
                      c->self ? "  -  the game itself" : "");
             text(72, y + 32, s, 2, c->state == 2 || c->small ? C_WARN : C_DIM, 0);

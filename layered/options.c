@@ -24,7 +24,7 @@ static void read_games(void) {
         memset(g, 0, sizeof *g);
         unsigned long long t = 0;
         int kind = 0, at = 0;
-        if (fgets(line, sizeof line, f) && sscanf(line, "%llx %d %n", &t, &kind, &at) >= 2 && kind >= 1 && kind <= 3) {
+        if (fgets(line, sizeof line, f) && sscanf(line, "%llx %d %n", &t, &kind, &at) >= 2 && kind >= 1 && kind <= 4) {
             line[strcspn(line, "\r\n")] = 0;
             snprintf(g->folder, sizeof g->folder, "%.63s", e->d_name);
             snprintf(g->name, sizeof g->name, "%s", at ? line + at : e->d_name);
@@ -32,6 +32,8 @@ static void read_games(void) {
             cfg_read(g->folder, &g->cfg);
             unsigned long long sv = 0, jn = 0;
             if (fgets(line, sizeof line, f) && sscanf(line, "save %llu %llu", &sv, &jn) == 2) g->save = sv, g->journal = jn;
+            g->aspace = -1;
+            if (fgets(line, sizeof line, f)) sscanf(line, "aspace %d", &g->aspace);
             n_games++;
         }
         fclose(f);

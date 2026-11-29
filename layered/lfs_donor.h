@@ -4,7 +4,10 @@
 // A game's kind, given at its build (tools/layered.py), and the rule of the donors it takes:
 //   1 a game for the earlier console, run in the compatibility mode: only a title of the same kind (a 01 id with no 04 beside it);
 //   2 a native game (a 04 id): only a native title;
-//   3 an enhanced edition (a 01 id that runs as 04): an enhanced edition, or a native title as the fallback.
+//   3 an enhanced edition (a 01 id that runs as 04): an enhanced edition, or a native title as the fallback;
+//   4 a 32-bit game for the earlier console (its main.npdm's 64-bit flag clear): only a 32-bit title of the same kind, with the
+//     same address space. The process is made from the title's main.npdm, which can't be replaced: a 64-bit title makes a 64-bit
+//     process, where a 32-bit game's code can't run. A 64-bit game (kind 1) is never run in place of a 32-bit title, either.
 //
 // Each game's choice is /nx2/<game>/donor.cfg, lines of key=value (a missing file or key: the default):
 //   mode=auto     the title the homebrew menu was started over when it fits, else another that fits, the game itself last
@@ -163,25 +166,88 @@ static int has(u64 id) {
 static u64 run_id(u64 id) { return (id >> 56) == 0x01 && has(base04(id)) ? base04(id) : id; }
 static int is_compat(u64 d) { return (d >> 56) == 0x01 && !has(base04(d)); }
 static int is_edition(u64 d) { return ((d >> 56) == 0x01 && has(base04(d))) || ((d >> 56) == 0x04 && has(base01(d))); }
+// An installed title's main program's main.npdm flags (its byte 0x0C: bit 0 64-bit, bits 1-3 the address space), -1 if they
+// can't be read. ns doesn't say whether a title is 32-bit: its program's ExeFS is opened (ncm: where its program content is;
+// fs: that content's code, type 0), as a homebrew may under kaiHEN (full access to fs). Read once per title.
+static u64 npdm_ids[128];
+static int npdm_val[128], npdm_n;
+static int npdm_flags(u64 id) {
+    for (int k = 0; k < npdm_n; k++)
+        if (npdm_ids[k] == id) return npdm_val[k];
+    int out = -1;
+    static const NcmStorageId storages[3] = {NcmStorageId_SdCard, NcmStorageId_BuiltInUser, NcmStorageId_GameCard};
+    if (R_SUCCEEDED(ncmInitialize())) {
+        for (int k = 0; k < 3 && out < 0; k++) {
+            NcmContentMetaDatabase db;
+            if (R_FAILED(ncmOpenContentMetaDatabase(&db, storages[k]))) continue;
+            NcmContentMetaKey key;
+            NcmContentId cid;
+            if (R_SUCCEEDED(ncmContentMetaDatabaseGetLatestContentMetaKey(&db, &key, id)) &&
+                R_SUCCEEDED(ncmContentMetaDatabaseGetContentIdByType(&db, &cid, &key, NcmContentType_Program))) {
+                NcmContentStorage cs;
+                if (R_SUCCEEDED(ncmOpenContentStorage(&cs, storages[k]))) {
+                    char path[FS_MAX_PATH] = {0};
+                    FsFileSystem fs;
+                    if (R_SUCCEEDED(ncmContentStorageGetPath(&cs, path, sizeof path, &cid)) &&
+                        R_SUCCEEDED(fsOpenFileSystemWithId(&fs, id, (FsFileSystemType)0, path, FsContentAttributes_All))) {  // (0: Code)
+                        FsFile f;
+                        if (R_SUCCEEDED(fsFsOpenFile(&fs, "/main.npdm", FsOpenMode_Read, &f))) {
+                            u8 h[0x10] = {0};
+                            u64 got = 0;
+                            if (R_SUCCEEDED(fsFileRead(&f, 0, h, sizeof h, FsReadOption_None, &got)) && got == sizeof h && !memcmp(h, "META", 4))
+                                out = h[0x0C];
+                            fsFileClose(&f);
+                        }
+                        fsFsClose(&fs);
+                    }
+                    ncmContentStorageClose(&cs);
+                }
+            }
+            ncmContentMetaDatabaseClose(&db);
+        }
+        ncmExit();
+    }
+    if (npdm_n < 128) npdm_ids[npdm_n] = id, npdm_val[npdm_n++] = out;
+    say("  %016llx: main.npdm %s\n", (unsigned long long)id, out < 0 ? "can't be read" : (out & 1) ? "64-bit" : "32-bit");
+    return out;
+}
+static int is_32bit(u64 d) {  // (known to be: a title whose main.npdm can't be read is taken as 64-bit, as most are)
+    const int f = npdm_flags(d);
+    return f >= 0 && !(f & 1);
+}
+static int lfs_aspace = -1;  // (a 32-bit game's address space, bits 1-3 of its main.npdm's flags: set by the program; -1 not known)
+// Under kaiHEN, a homebrew can't open an installed title's code (fs refuses type 0 and 7, and fsp-ldr isn't given; 2026-11-28),
+// so whether a title is 32-bit can't be read on the console. A 32-bit game (kind 4) then runs in place of: itself (lfs_self, its
+// own title: it is 32-bit); a title known to be 32-bit; or, chosen by hand (lfs_by_hand: Donor options' "one title", or the
+// title it is opened over), a title of the earlier console whose kind can't be read, after a warning.
+static u64 lfs_self;
+static int lfs_by_hand;
+static int bits_unknown(u64 d) { return npdm_flags(d) < 0; }
+
 static int is_native(u64 d) { return (d >> 56) == 0x04 && !has(base01(d)); }  // (a native game: not an enhanced edition's 04)
 // The kind of title a donor of a game of this kind is. An enhanced edition's game takes an enhanced edition first and a native
 // title second: `prefer` is 1 on the first pass, 0 on the second (on which either is taken).
 static int of_kind(int kind, u64 d, int prefer) {
-    if (kind == 1) return is_compat(d);
+    if (kind == 1) return is_compat(d) && !is_32bit(d);
+    if (kind == 4)
+        return is_compat(d) && ((lfs_self && ((lfs_self ^ d) & ~0xFFFull) == 0) || (is_32bit(d) && (lfs_aspace < 0 || ((npdm_flags(d) >> 1) & 7) == lfs_aspace)) ||
+                                (lfs_by_hand && bits_unknown(d)));
     if (kind == 2) return is_native(d);
     if (kind == 3) return prefer ? is_edition(d) : (is_native(d) || is_edition(d));
     return 0;
 }
 // a title's own kind, as the options show it
 static const char *kind_of_title(u64 d) {
-    return is_edition(d) ? "enhanced edition" : is_native(d) ? "native" : is_compat(d) ? "compatibility mode" : "?";
+    return is_edition(d) ? "enhanced edition" : is_native(d) ? "native" : !is_compat(d) ? "?" : is_32bit(d) ? "compatibility mode, 32-bit" : "compatibility mode";
 }
 static const char *kind_name(int kind) {
-    return kind == 1 ? "a compatibility-mode game" : kind == 2 ? "a native game" : kind == 3 ? "an enhanced edition" : "a game";
+    return kind == 1 ? "a compatibility-mode game" : kind == 2 ? "a native game" : kind == 3 ? "an enhanced edition"
+           : kind == 4 ? "a 32-bit compatibility-mode game" : "a game";
 }
 static const char *kind_rule(int kind) {
-    return kind == 1   ? "Runs in place of a compatibility-mode title only."
+    return kind == 1   ? "Runs in place of a 64-bit compatibility-mode title only."
            : kind == 2 ? "Runs in place of a native title only."
+           : kind == 4 ? "Runs in place of a 32-bit compatibility-mode title only (the same address space)."
                        : "Runs in place of an enhanced edition, or of a native title when there is none.";
 }
 // Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): kept out at the user's request. Its 01

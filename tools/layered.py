@@ -56,12 +56,18 @@ def make(name, shown=None):
     shown = {k: v for k, v in (shown or {}).items() if v}
     title = title_id_of(work, info)
     # the kind: 1 a Switch game (compatibility mode); 2 a native Switch 2 game (04 id); 3 a Switch 2 Edition (a Switch game
-    # enhanced for Switch 2: a 01 id that runs as 04). The launcher runs it in place of a game of the fitting kind.
+    # enhanced for Switch 2: a 01 id that runs as 04); 4 a 32-bit Switch game. The launcher runs it in place of a game of the
+    # fitting kind: a 32-bit game only in place of a 32-bit title with its address space (its main.npdm makes the process, and a
+    # 64-bit one can't run 32-bit code), which is given as aspace (bits 1-3 of main.npdm's flags; lfs_donor.h).
     kind = 1 if not info.get('switch2') else 2 if (title >> 56) == 0x04 else 3
     display = shown.get('title') or info.get('title') or name
     d = open(f'{work}/exefs/main.npdm', 'rb').read()
+    aspace = -1
     if d[:4] == b'META' and not d[0x0C] & 1:
-        sys.exit(f'{name}: a 32-bit game, which kaiHEN can\'t start in a donor\'s place')
+        if info.get('switch2'):
+            sys.exit(f'{name}: a 32-bit game of a Switch 2? Not a kind this tool knows.')
+        kind, aspace = 4, (d[0x0C] >> 1) & 7
+        print(f'{name}: a 32-bit game (address space {aspace}): it runs in place of a 32-bit Switch title only, with the same address space')
     # the game's code, and a stub for each module name it hasn't (the donor's of that name is then left out)
     lfs = f'{ROOT}/build/{name}_lfs/exefs'
     if os.path.isdir(lfs):
@@ -82,8 +88,8 @@ def make(name, shown=None):
     cflags, _ = B.target_flags('switch2')
     elf = f'{obj}/launcher.elf'
     B.run([B.GCC, *B.ARCH, '-O2', '-Wall', *cflags, f'-DLFS_NAME="{name}"', f'-DLFS_DISPLAY="{display}"', f'-DLFS_TITLE=0x{title:016x}ull',
-           f'-DLFS_KIND={kind}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
-    open(f'{obj}/direct.txt', 'w', encoding='utf-8').write(f'{title:016x} {kind} {display}\nsave {save[0]} {save[1]}\n')  # (for Donor options)
+           f'-DLFS_KIND={kind}', f'-DLFS_ASPACE={aspace}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
+    open(f'{obj}/direct.txt', 'w', encoding='utf-8').write(f'{title:016x} {kind} {display}\nsave {save[0]} {save[1]}\naspace {aspace}\n')  # (for Donor options)
     nacp = f'{obj}/launcher.nacp'
     named = shown.get('title') or info.get('title') or name
     maker = shown.get('author') or info.get('author')
@@ -97,7 +103,7 @@ def make(name, shown=None):
     os.makedirs(f'{ROOT}/out', exist_ok=True)
     nro = f'{ROOT}/out/{name}.nro'
     B.run([f'{B.DKP}/tools/bin/elf2nro', elf, nro, f'--nacp={nacp}'] + ([f'--icon={icon}'] if icon and os.path.isfile(icon) else []))
-    print(f'{nro}: {os.path.getsize(nro) >> 10} KB, "{named}"{", with its icon" if icon and os.path.isfile(icon) else ""}; a {["", "Switch", "Switch 2", "Switch 2 Edition"][kind]} game, {title:016x}')
+    print(f'{nro}: {os.path.getsize(nro) >> 10} KB, "{named}"{", with its icon" if icon and os.path.isfile(icon) else ""}; a {["", "Switch", "Switch 2", "Switch 2 Edition", "32-bit Switch"][kind]} game, {title:016x}')
     print(f'{lfs}: {len(have)} modules ({", ".join(have)}), {sum(os.path.getsize(f"{lfs}/{m}") for m in have) >> 20} MB; '
           f'{len(stubs)} stubs')
 

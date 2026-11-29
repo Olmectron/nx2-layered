@@ -130,7 +130,9 @@ class App:
         bar.pack(fill='x', pady=(10, 6))
         self.go = ttk.Button(bar, text='Make and install', style='Primary.TButton', command=self.make)
         self.go.pack(side='left')
-        self.tools_btn = ttk.Button(bar, text='Only the two programs (Donor options, Put back)', style='Soft.TButton', command=self.tools)
+        self.remake_btn = ttk.Button(bar, text='Programs only, made again', style='Soft.TButton', command=self.remake)
+        self.remake_btn.pack(side='left', padx=(10, 0))
+        self.tools_btn = ttk.Button(bar, text='Only Donor options and Put back', style='Soft.TButton', command=self.tools)
         self.tools_btn.pack(side='left', padx=10)
         self.status = tk.Label(bar, text='', bg=BG, fg=SOFT, font=(FONT, 10))
         self.status.pack(side='left', padx=6)
@@ -243,6 +245,13 @@ class App:
         self.keep()
         self.start(cmd)
 
+    def remake(self):
+        """Every game's program made again from build/ (no dump), and only the programs put on the card."""
+        where = self.target()
+        if where is None:
+            return self.say('Choose the card: an FTP address, or a drive.\n', 'bad')
+        self.start(['remake'] + where)
+
     def tools(self):
         where = self.target()
         if where is None:
@@ -254,6 +263,7 @@ class App:
             return
         self.go.state(['disabled'])
         self.tools_btn.state(['disabled'])
+        self.remake_btn.state(['disabled'])
         self.status.configure(text='working…', fg=SOFT)
         self.say(f'\n> nx2layered.py {" ".join(args)}\n')
         env = dict(os.environ, PYTHONUNBUFFERED='1')
@@ -283,6 +293,7 @@ class App:
                     self.proc = None
                     self.go.state(['!disabled'])
                     self.tools_btn.state(['!disabled'])
+                    self.remake_btn.state(['!disabled'])
                     self.status.configure(text='done' if ok else 'it stopped: see the lines above', fg=GOOD if ok else BAD)
                     self.say('done\n' if ok else 'stopped\n', 'good' if ok else 'bad')
                 else:

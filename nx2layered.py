@@ -7,6 +7,10 @@ has kaiHEN serve them in place of an installed title (the "donor") and starts th
   python nx2layered.py make <dump> [options]       the game's code and files from its dump, and its program (out/<name>.nro)
   python nx2layered.py install <name> --sd <drive> | --ftp <host[:port]> [--ttx <host>] [--no-romfs]
                                                    put a made game on the card (and Donor options and Put back and restore saves)
+  python nx2layered.py remake [<name> ...] [--sd <drive> | --ftp <host[:port]>]
+                                                   the programs only, made again from what make left in build/ (no dump
+                                                   opened): every game made, or the ones named; with --sd or --ftp only the
+                                                   programs are put on the card (and the two below), not the game's files
   python nx2layered.py tools [--sd <drive> | --ftp <host[:port]>]
                                                    build (and put on the card) only Donor options and Put back and restore saves
 
@@ -158,6 +162,39 @@ def cmd_install(args):
         ([] if no_romfs else ['--romfs']))
 
 
+def made():
+    """The games made here (build/<name>_nsp with their code): their names."""
+    top = f'{ROOT}/build'
+    return sorted(d[:-4] for d in os.listdir(top) if d.endswith('_nsp') and os.path.isfile(f'{top}/{d}/exefs/main')) if os.path.isdir(top) else []
+
+
+def cmd_remake(args):
+    sd, ftp = take(args, '--sd'), take(args, '--ftp')
+    if sd and ftp:
+        sys.exit(__doc__)
+    names = args or made()
+    if not names:
+        sys.exit('No game is made here yet: python nx2layered.py make <dump> first.')
+    unknown = [n for n in names if n not in made()]
+    if unknown:
+        sys.exit(f'Not made here: {", ".join(unknown)} (made: {", ".join(made()) or "none"})')
+    for k, name in enumerate(names, 1):
+        print(f'[{k}/{len(names)}] {name}: its program')
+        run([PY, f'{ROOT}/tools/layered.py', 'make', name])
+    if sd or ftp:
+        import layered
+        files = []
+        for name in names:
+            files.append((f'{ROOT}/out/{name}.nro', f'/switch/nx2-layered/{name}.nro'))
+            if os.path.isfile(f'{ROOT}/build/{name}_lfs/direct.txt'):
+                files.append((f'{ROOT}/build/{name}_lfs/direct.txt', f'/nx2/{name}/direct.txt'))
+        files += layered.build_tools()
+        layered.send(files, sd, ftp)
+        print(f'done: {len(names)} program(s) on the card, and the two tools')
+    else:
+        print(f'done: {len(names)} program(s) in out/. To put them on a card: python nx2layered.py remake --sd <drive> (or --ftp <host>)')
+
+
 def cmd_tools(args):
     sd, ftp = take(args, '--sd'), take(args, '--ftp')
     if args or (sd and ftp):
@@ -167,7 +204,7 @@ def cmd_tools(args):
 
 def main():
     a = sys.argv[1:]
-    cmds = {'setup': cmd_setup, 'make': cmd_make, 'install': cmd_install, 'tools': cmd_tools}
+    cmds = {'setup': cmd_setup, 'make': cmd_make, 'install': cmd_install, 'remake': cmd_remake, 'tools': cmd_tools}
     if not a or a[0] == 'gui':  # (nothing after it: the window, tools/gui_layered.py)
         import gui_layered
         return gui_layered.main()

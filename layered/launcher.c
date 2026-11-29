@@ -26,6 +26,9 @@
 #define LFS_DISPLAY LFS_NAME  // (the game's name as the homebrew menu shows it, for the on-screen message; the short name if none)
 #endif
 
+#ifndef LFS_ASPACE
+#define LFS_ASPACE -1  // (a 32-bit game's address space, from its main.npdm: given at the build for kind 4)
+#endif
 #ifndef LFS_VERSION
 #define LFS_VERSION ""  // (the game's version as built in, with its update if one was given: its display version)
 #endif
@@ -68,12 +71,14 @@ static u64 a_card(void) {
 static void none_of_kind(void) {
     snprintf(why, sizeof why, "This console has no title to run it in place of: it runs in place of %s%s. Insert any such game "
              "card and start it once from HOME (the console then knows it), or install such a game, and open this again.",
-             LFS_KIND == 1 ? "a compatibility-mode title" : LFS_KIND == 2 ? "a native title" : "an enhanced edition or a native title",
+             LFS_KIND == 1 ? "a 64-bit compatibility-mode title" : LFS_KIND == 2 ? "a native title"
+             : LFS_KIND == 4 ? "a 32-bit compatibility-mode title (with the same address space)" : "an enhanced edition or a native title",
              cfg.self ? "" : " other than the game itself (Donor options)");
 }
 // The donor, by the options; 0 if there is none (`why` says why).
 static u64 pick(void) {
     const int passes = LFS_KIND == 3 ? 2 : 1;
+    lfs_by_hand = cfg.mode == MODE_CURRENT || cfg.mode == MODE_TITLE;  // (kind 4: a title of unknown kind only when chosen so)
     if (cfg.mode == MODE_CURRENT || cfg.mode == MODE_TITLE) {
         const u64 d = cfg.mode == MODE_CURRENT ? host : cfg.title;
         const char *what = cfg.mode == MODE_CURRENT ? "The title the homebrew menu was opened over" : "The title chosen in Donor options";
@@ -127,6 +132,33 @@ static u64 pick(void) {
 
 // A full screen, drawn by this program (not the system's dialog, which closed the title under the homebrew menu with an error,
 // 2026-11-28), until + or B: then this returns to the homebrew menu, and the title is closed from HOME by the user.
+// The second question, in red, before a 32-bit game starts in place of a title whose kind can't be read (after the yellow note in
+// the settings was passed with +): X yes, B no. Tried on the console with a 64-bit title: the console closes the game with an
+// error (2026-11-28), and the saves stay swapped until Put back and restore saves.
+static int bits_asked(const char *dname) {
+    if (!px && !screen_open()) return 0;
+    for (;;) {
+        if (!appletMainLoop()) return 0;
+        const u64 b = pressed();
+        if (b & (HidNpadButton_B | HidNpadButton_Plus)) return 0;
+        if (b & HidNpadButton_X) return 1;
+        header('!', "Start it anyway?", LFS_DISPLAY, NULL);
+        round_box(92, 124, W - 184, 496, 18, C_BAD);
+        round_box(96, 128, W - 192, 488, 16, rgb(60, 16, 18));
+        text_mid(W / 2, 150, "IMPORTANT: THIS WILL MOST LIKELY FAIL", 3, C_BAD);
+        char t[600];
+        snprintf(t, sizeof t, LFS_DISPLAY " is a 32-bit game. Whether %s is a 32-bit game too can't be read on this console, and "
+                 "most games are 64-bit: in place of a 64-bit one, the console closes it with an error as it starts.", dname);
+        int y = text_wrap(132, 200, t, 2, C_TEXT, 84, 30) + 14;
+        y = text_wrap(132, y, "Nothing is damaged by that, but the title's saves stay swapped and its place stays taken until you open "
+                      "Put back and restore saves. If the screen stays black, open the title the homebrew menu runs over plainly "
+                      "first (A only), close it, then open it again holding R.", 2, rgb(255, 190, 190), 84, 30) + 14;
+        text_wrap(132, y, "Start it all the same?", 2, C_TEXT, 84, 30);
+        footer("X  Yes, start it all the same      B  No, choose another title");
+        present();
+    }
+}
+
 static void message(char mark_, const char *title, const char *body, const char *body2) {
     say("on screen: %s\n", title);
     if (!px && !screen_open()) return;
@@ -346,7 +378,7 @@ int main(int argc, char **argv) {
     pad_start();
     const int b_held = (padGetButtons(&pad) & HidNpadButton_B) != 0;  // (B held as it opens: the settings, even if not asked for)
     FILE *me = fopen(HOME "/direct.txt", "w");  // (which game this folder's direct program is, for Donor options)
-    if (me) fprintf(me, "%016llx %d %s\nsave %llu %llu\n", (unsigned long long)LFS_TITLE, LFS_KIND, LFS_DISPLAY, LFS_SAVE, LFS_JOURNAL),
+    if (me) fprintf(me, "%016llx %d %s\nsave %llu %llu\naspace %d\n", (unsigned long long)LFS_TITLE, LFS_KIND, LFS_DISPLAY, LFS_SAVE, LFS_JOURNAL, LFS_ASPACE),
                 fclose(me);
     if (put_back() < 0) {
         say("what an earlier start moved couldn't all be put back: nothing more is done\n");
@@ -396,6 +428,8 @@ int main(int argc, char **argv) {
     svcGetInfo(&host, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
     if ((host >> 56) == 0x04 && has(base01(host))) host = base01(host);  // (an enhanced edition: its 01 record)
     lfs_host = host;
+    lfs_aspace = LFS_ASPACE;
+    lfs_self = LFS_TITLE;
     say("titles on the console (with any game card it knows): %d; this program was started over %016llx\n", lfs_n, (unsigned long long)host);
     // The settings, before anything is moved: unless "don't show this again" was checked (then B held shows them). Whatever keeps
     // the game from starting (a file missing, no title to run it in place of, the title's save too small) shows them again, with
@@ -407,7 +441,7 @@ int main(int argc, char **argv) {
     screen_mark = 'p';
     static char reason[700];
     reason[0] = 0;
-    u64 donor = 0, warned = 0;  // (warned: the donor whose small save was said; + then starts it all the same)
+    u64 donor = 0, warned = 0, warned_bits = 0, bits_yes = 0;  // (bits_yes: the donor the red question was answered yes for)  // (warned: the donor whose small save was said; + then starts it all the same)
     char dname[256] = {0};
     for (;;) {
         if (cfg.ask || b_held || show || reason[0]) {
@@ -441,6 +475,21 @@ int main(int argc, char **argv) {
         name_of(donor, dname, sizeof dname);
         if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
         u64 sz = 0, jn = 0;
+        if (LFS_KIND == 4 && !is_self(donor) && donor != warned_bits && !is_32bit(donor)) {  // (a title whose kind can't be read)
+            warned_bits = donor;
+            say("the donor's kind can't be read: it may be 64-bit\n");
+            snprintf(reason, sizeof reason, "Careful: whether %s is a 32-bit game can't be read on this console. This game is 32-bit, "
+                     "and runs only in place of a 32-bit title: in place of a 64-bit one it won't start (the console closes it with an "
+                     "error; nothing is damaged, and Put back and restore saves puts everything back). + starts it all the same.", dname);
+            continue;
+        }
+        if (LFS_KIND == 4 && !is_self(donor) && !is_32bit(donor) && donor != bits_yes && !(bits_asked(dname) && (bits_yes = donor))) {  // (the yellow note passed: red, once more)
+            say("not started: the donor's kind can't be read, and the second question was answered no\n");
+            warned_bits = 0;
+            snprintf(reason, sizeof reason, "Not started. Choose a title you know is a 32-bit game (or this game itself, if it is "
+                     "installed or its card is in), in \"The chosen title\".");
+            continue;
+        }
         if (!is_self(donor) && donor != warned && (need_save || need_journal) && save_sizes(donor, &sz, &jn) && (sz < need_save || jn < need_journal)) {
             warned = donor, enlarge_target = donor;
             say("the donor's save is smaller than the game's: %llu/%llu KB, journal %llu/%llu KB\n", (unsigned long long)(sz >> 10),
