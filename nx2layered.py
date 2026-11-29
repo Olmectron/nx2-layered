@@ -211,6 +211,8 @@ def cmd_remake(args):
             files.append((f'{ROOT}/out/{name}.nro', f'/switch/nx2-layered/{name}.nro'))
             if os.path.isfile(f'{ROOT}/build/{name}_lfs/direct.txt'):
                 files.append((f'{ROOT}/build/{name}_lfs/direct.txt', f'/nx2/{name}/direct.txt'))
+            if os.path.isfile(f'{ROOT}/build/{name}_lfs/ngc-sdk.nso'):  # (its sdk with the name filter needing no service)
+                files.append((f'{ROOT}/build/{name}_lfs/ngc-sdk.nso', f'/nx2/{name}/ngc-sdk.nso'))
         files += layered.build_tools()
         layered.send(files, sd, ftp)
         print(f'done: {len(names)} program(s) on the card, and the two tools')
