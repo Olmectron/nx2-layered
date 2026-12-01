@@ -401,10 +401,12 @@ static int lfs_by_hand;
 static int bits_unknown(u64 d) { return npdm_flags(d) < 0; }
 
 static int is_native(u64 d) { return (d >> 56) == 0x04 && !has(base01(d)); }  // (a native game: not an enhanced edition's 04)
-// The kind of title a donor of a game of this kind is. An enhanced edition's game takes an enhanced edition only. Not a native
-// title: one went black at once, before any logo (its graphics go through nvdrv, which a native title's process is refused).
-// Not a compatibility-mode title either: in place of one (64-bit), its update for the newer console closed with an error as it
-// started (2026-11-29). (`prefer` is kept for the two passes the callers make for this kind.)
+// The kind of title a donor of a game of this kind is. An enhanced edition's game (a Switch game made for or updated for the
+// newer console, kind 3) takes an enhanced edition first (`prefer`, the callers' first pass), else any 64-bit compatibility-mode
+// title: a Switch game never needs the newer console's kind (the user, 2026-12-01; KaiVesper runs such games over any 01 title).
+// Not a native title: one went black at once, before any logo (its graphics go through nvdrv, which a native title's process is
+// refused). One start over a 64-bit compatibility-mode title closed with an error as it started (2026-11-29), before the system
+// resource size mark: that game asks for 16 MB, and that title kept none.
 static int of_kind(int kind, u64 d, int prefer) {
     if (!srs_fits(d)) return 0;  // (a title known to keep less system memory for the process than the game needs: above)
     if (kind == 1) return is_compat(d) && !is_32bit(d);
@@ -412,7 +414,7 @@ static int of_kind(int kind, u64 d, int prefer) {
         return is_compat(d) && ((lfs_self && ((lfs_self ^ d) & ~0xFFFull) == 0) || (is_32bit(d) && (lfs_aspace < 0 || ((npdm_flags(d) >> 1) & 7) == lfs_aspace)) ||
                                 (lfs_by_hand && bits_unknown(d)));
     if (kind == 2) return is_native(d);
-    if (kind == 3) return (void)prefer, is_edition(d);
+    if (kind == 3) return is_edition(d) || (!prefer && is_compat(d) && !is_32bit(d));
     return 0;
 }
 // a title's own kind, as the options show it
@@ -431,7 +433,7 @@ static const char *kind_rule(int kind) {
     return kind == 1   ? "Runs in place of a 64-bit compatibility-mode title only."
            : kind == 2 ? "Runs in place of a native title only."
            : kind == 4 ? "Runs in place of a 32-bit compatibility-mode title only (the same address space)."
-                       : "Runs in place of an enhanced edition only.";
+                       : "Runs in place of an enhanced edition, or of a 64-bit compatibility-mode title.";
 }
 // Titles never used as a donor, whatever is chosen (automatic, at random, or by hand): kept out at the user's request. Its 01
 // and 04 ids alike.

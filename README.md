@@ -45,7 +45,7 @@ port, nothing relinked or translated. The game runs with its own graphics driver
 |---|---|
 | A Switch game (it runs in the console's compatibility mode) | another 64-bit Switch game with no Switch 2 Edition |
 | A native Switch 2 game | another native Switch 2 game |
-| A Switch 2 Edition | another Switch 2 Edition |
+| A Switch 2 Edition, or a Switch game whose update is made for Switch 2 | another Switch 2 Edition first, else any 64-bit Switch game |
 | A 32-bit Switch game | another 32-bit Switch game of the same address space, or itself |
 
 A 32-bit Switch game can run only in place of a 32-bit title: the process is made from the installed title's description, and a
