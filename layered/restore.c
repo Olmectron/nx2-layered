@@ -270,6 +270,10 @@ static int put_orphan(const Item *i) {
     if (exists(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.whole", at), snprintf(to, sizeof to, "%s/%s/romfs.whole", i->root, i->game);  // (its mark)
     if (exists(from) && (exists(to) ? remove(from) : rename(from, to))) say("  %s not moved back to %s\n", from, to), bad = 1;  // (an empty mark)
+    snprintf(from, sizeof from, "%s/romfs.replace", at);  // (kaiHEN 20261201's name for it, made anew at each start)
+    if (exists(from) && remove(from)) say("  %s not removed\n", from), bad = 1;
+    snprintf(from, sizeof from, "%s/nx2.ini", at);  // (the nx2 fork's paths file, the same)
+    if (exists(from) && remove(from)) say("  %s not removed\n", from), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/%s/romfs.layer.bin", i->root, i->game);
     if (exists(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs", at), snprintf(to, sizeof to, "%s/%s/romfs", i->root, i->game);  // (its loose files)

@@ -67,8 +67,9 @@ static int n_cands;
 static void read_cands(const Game *g) {
     n_cands = 0;
     lfs_aspace = g->aspace, lfs_srs = g->cfg.whole ? 0 : g->srs;  // (Whole RomFS: the modified kaiHEN gives its own size)
+    lfs_bits_swap = g->kind == 4 && hen_serves_npdm();  // (a 64-bit title made 32-bit by its main.npdm: lfs_donor.h)
     lfs_self = g->title, lfs_by_hand = 1;  // (this list is for choosing one by hand)
-    for (int pass = 0; pass < (g->kind == 3 ? 2 : 1); pass++)
+    for (int pass = 0; pass < (g->kind == 3 || g->kind == 4 ? 2 : 1); pass++)
         for (int k = 0; k < lfs_n && n_cands < 256; k++) {
             const u64 d = lfs_ids[k];
             if (!listed(d) || !of_kind(g->kind, d, pass == 0)) continue;
@@ -561,15 +562,16 @@ static void mods_screen(Game *g) {
 // The screen. starting: a direct program's, before it starts the game (+, or A on Start, start it; B leaves); else Donor
 // options' (B goes back). Returns 1 if the game is to be started. A tap on a row moves to it; a tap on the row there already
 // does what A does.
-enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_NGC, ROW_MODS, ROW_ASK, ROW_START };
+enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_NGC, ROW_STANDIN, ROW_MODS, ROW_ASK, ROW_START };
 static int settings_screen(Game *g, int starting, const char *reason) {
     // (the rows shown, in order. The screen before a start leaves out whether the game may run in place of itself: Donor options
     // sets it, Yes by default; it has the Start button instead)
-    int list[9], rows = 0;
+    int list[10], rows = 0;
     list[rows++] = ROW_MODE, list[rows++] = ROW_TITLE, list[rows++] = ROW_SLOT;
     if (!starting) list[rows++] = ROW_SELF;
     list[rows++] = ROW_WHOLE;
     if (!starting) list[rows++] = ROW_NGC;  // (advanced: Donor options only)
+    if (!starting) list[rows++] = ROW_STANDIN;
     list[rows++] = ROW_MODS;
     list[rows++] = ROW_ASK;
     mods_read(g->folder);
@@ -633,6 +635,8 @@ static int settings_screen(Game *g, int starting, const char *reason) {
             g->cfg.self = !g->cfg.self;
         } else if (cur == ROW_NGC && (left || right)) {
             g->cfg.ngc = !g->cfg.ngc;
+        } else if (cur == ROW_STANDIN && (left || right)) {
+            g->cfg.standin = !g->cfg.standin;
         } else if (cur == ROW_WHOLE && (left || right)) {
             g->cfg.whole = !g->cfg.whole;
         } else if (cur == ROW_ASK && (left || right)) {
@@ -657,10 +661,10 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         if (is_itself)  // (the same game is installed, and it is the one taken: said, with what is recommended for its saves)
             text(48, 112, "The same game is installed: it runs in place of itself. Recommended: the console's saves.", 2, C_OK, 0);
         else text(48, 112, kind_rule(g->kind), 2, C_DIM, 0);
-        const char *labels[9] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
-                                 "May run in place of itself", "Whole RomFS", "Name filter stand-in (advanced)", "Mods",
-                                 "Don't show this again", ""};
-        char values[9][128];
+        const char *labels[10] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
+                                  "May run in place of itself", "Whole RomFS", "Name filter stand-in (advanced)",
+                                  "Service stand-ins (advanced)", "Mods", "Don't show this again", ""};
+        char values[10][128];
         snprintf(values[ROW_MODE], sizeof values[0], "< %s >", mode_short[g->cfg.mode]);
         if (g->cfg.title)  // (said when it can't start now: its card out, or not downloaded; and its kind, 32 or 64-bit read)
             snprintf(values[ROW_TITLE], sizeof values[0], "%.40s (%s)%s", title_name(g->cfg.title), kind_of_title(g->cfg.title),
@@ -673,6 +677,7 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         snprintf(values[ROW_SELF], sizeof values[0], "< %s >", g->cfg.self ? "Yes" : "No");
         snprintf(values[ROW_WHOLE], sizeof values[0], "< %s >", g->cfg.whole ? "Yes" : "No");
         snprintf(values[ROW_NGC], sizeof values[0], "< %s >", g->cfg.ngc ? "Yes" : "No");
+        snprintf(values[ROW_STANDIN], sizeof values[0], "< %s >", g->cfg.standin ? "Yes" : "No");
         int clashes = 0;
         for (int k = 0; k < mod_n; k++) clashes |= mod_list[k].on && mod_list[k].shares;
         if (mod_n) snprintf(values[ROW_MODS], sizeof values[0], "%d of %d on%s  (A: the list)", mods_on_count(), mod_n,
@@ -736,10 +741,15 @@ static int settings_screen(Game *g, int starting, const char *reason) {
                      "entered) runs with a copy of its sdk whose filter needs no service and lets every name through. In place of a "
                      "title that doesn't allow that filter, the game would else close with an error. Only games whose code opens it "
                      "have the copy. No: the console's own filter.");
+        else if (cur == ROW_STANDIN)
+            snprintf(help, sizeof help, "Yes (the default): a service the title doesn't allow the game (it runs with that title's "
+                     "permissions) is answered with nothing instead of refused, which would close the game: what the game does with it "
+                     "(the network, say) doesn't work, and the game goes on. Its graphics, input, files and sound are never stood in "
+                     "for. It takes kaiHEN 20261201 or later. No: refused, as the console does.");
         else if (cur == ROW_WHOLE)
             snprintf(help, sizeof help, "Yes (the default): the game's files are served as its whole RomFS, in place of the title's own, "
-                     "which a game of many files needs to start with its own files. This takes a modified kaiHEN (a fork); without it, "
-                     "this makes no difference either way. No: the game's files are laid over the title's one by one, as kaiHEN does.");
+                     "which a game of many files needs to start with its own files. This takes kaiHEN 20261201 or later (romfs.replace) or "
+                     "the nx2 fork; with an earlier kaiHEN this makes no difference either way. No: the game's files are laid over the title's one by one, as kaiHEN does.");
         else if (cur == ROW_MODS)
             snprintf(help, sizeof help, "The game's mods, each a folder of /nx2/%s/mods/ (romfs/ for files over the game's own, exefs/ "
                      "for code). A shows the list, to turn each on or off. Those on go in with the game when it starts, and back to "

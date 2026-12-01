@@ -32,6 +32,12 @@
 #ifndef LFS_SRS
 #define LFS_SRS 0u  // (the system resource size its main.npdm asks for: given at the build; a donor that keeps less isn't taken)
 #endif
+#ifndef LFS_STACK
+#define LFS_STACK 0u  // (its main thread's stack size, main.npdm's word at 0x1C: given at the build)
+#endif
+#ifndef LFS_FLAGS
+#define LFS_FLAGS -1  // (its main.npdm's flags byte, 0x0C: given at the build; a 32-bit game's is put in a 64-bit title's npdm)
+#endif
 #ifndef LFS_ASPACE
 #define LFS_ASPACE -1  // (a 32-bit game's address space, from its main.npdm: given at the build for kind 4)
 #endif
@@ -78,12 +84,12 @@ static void none_of_kind(void) {
     snprintf(why, sizeof why, "This console has no title to run it in place of: it runs in place of %s%s. Insert any such game "
              "card and start it once from HOME (the console then knows it), or install such a game, and open this again.",
              LFS_KIND == 1 ? "a 64-bit compatibility-mode title" : LFS_KIND == 2 ? "a native title"
-             : LFS_KIND == 4 ? "a 32-bit compatibility-mode title (with the same address space)" : "an enhanced edition (a Switch game with its edition for the newer console installed)",
+             : LFS_KIND == 4 ? "a 32-bit compatibility-mode title (with the same address space)" : "an enhanced edition (a Switch game with its edition for the newer console installed), or any 64-bit compatibility-mode title (a Switch game)",
              cfg.self ? "" : " other than the game itself (Donor options)");
 }
 // The donor, by the options; 0 if there is none (`why` says why).
 static u64 pick(void) {
-    const int passes = LFS_KIND == 3 ? 2 : 1;
+    const int passes = LFS_KIND == 3 || LFS_KIND == 4 ? 2 : 1;
     lfs_by_hand = cfg.mode == MODE_CURRENT || cfg.mode == MODE_TITLE;  // (kind 4: a title of unknown kind only when chosen so)
     if (cfg.mode == MODE_CURRENT || cfg.mode == MODE_TITLE) {
         const u64 d = cfg.mode == MODE_CURRENT ? host : cfg.title;
@@ -438,8 +444,51 @@ static void back_up_saves(u64 donor) {
 }
 
 // ---------------------------------------------------------------- the game moved into the donor's place
-// (folder_id: the program id the donor runs with, which names its kaiHEN folder — a Switch 2 Edition's 04, not its 01 record id)
-static int move_in(u64 folder_id) {
+#define STANDIN_NSO "sdmc:/switch/nx2-layered/standin.nso"  // (the service stand-in: standin_in, lfs_core.h)
+
+// With the nx2 fork's HEN (it reads nx2.ini) the game's files needn't be moved in: kaiHEN's folder gets nx2.ini, which names
+// them where they are: romfs.bin (served as the whole RomFS with Whole RomFS), romfs.layer.bin, the game's romfs/ and each mod's
+// romfs/ (up to five folders, the later ones over the earlier). Only the code still moves (renames). 0: not so (another kaiHEN,
+// paths=0 in donor.cfg, more folders than fit, a name nx2.ini can't hold); the files are then moved in as before.
+#define NX2INI_DIRS 5
+static int paths_in(const char *at) {
+    if (!cfg.paths || !hen_reads_nx2ini()) return 0;
+    static char dirs[NX2INI_DIRS][400], names[64][64];
+    int n = 0;
+    if (is_dir(HOME "/romfs")) snprintf(dirs[n++], sizeof dirs[0], "%s", HOME "/romfs");
+    const int mods = mods_on_list(HOME, names, 64);
+    for (int k = 0; k < mods; k++) {
+        char dir[400];
+        snprintf(dir, sizeof dir, HOME "/mods/%s/romfs", names[k]);
+        if (!is_dir(dir)) continue;
+        if (n == NX2INI_DIRS || strpbrk(names[k], ";#=\r\n") || strpbrk(HOME, ";#=")) {
+            say("nx2.ini: %s, so the files are moved in instead\n", n == NX2INI_DIRS ? "more than five folders of files" :
+                "a mod's name has ; # or = in it");
+            return 0;
+        }
+        snprintf(dirs[n++], sizeof dirs[0], "%s", dir);
+    }
+    char path[300];
+    snprintf(path, sizeof path, "%s/nx2.ini", at);
+    FILE *f = fopen(path, "w");
+    if (!f) return 0;
+    // (paths on the card as kaiHEN reads them: "sdmc:" is taken off)
+    fprintf(f, "; nx2-layered: %s's files where they are (removed at Put back)\n[romfs]\nimage = %s\nreplace = %d\n", LFS_NAME,
+            HOME "/romfs.bin", cfg.whole ? 1 : 0);
+    if (exists(HOME "/romfs.layer.bin")) fprintf(f, "layer = %s\n", HOME "/romfs.layer.bin");
+    for (int k = 0; k < n; k++) fprintf(f, "dir = %s\n", dirs[k]);
+    if (fclose(f)) {
+        remove(path);
+        return 0;
+    }
+    say("nx2.ini: the game's files named where they are (romfs.bin%s, %d folder(s) of files over it): nothing of them moved\n",
+        exists(HOME "/romfs.layer.bin") ? ", its layer" : "", n);
+    return 1;
+}
+
+// (folder_id: the program id the donor runs with, which names its kaiHEN folder — a Switch 2 Edition's 04, not its 01 record id;
+// donor: its record, for its main.npdm's copy and its services, 0 when it is the game itself)
+static int move_in(u64 folder_id, u64 donor) {
     char at[256], from[256], to[256];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)folder_of(folder_id));
     if (!exists(HOME "/exefs/main") || !exists(HOME "/romfs.bin")) {
@@ -474,8 +523,9 @@ static int move_in(u64 folder_id) {
         put_back();
         return -1;
     }
+    const int by_path = paths_in(at);
     snprintf(from, sizeof from, HOME "/romfs.bin"), snprintf(to, sizeof to, "%s/romfs.bin", at);
-    if (rename(from, to)) {
+    if (!by_path && rename(from, to)) {
         say("the game's files not moved to %s\n", to);
         put_back();
         return -1;
@@ -497,9 +547,9 @@ static int move_in(u64 folder_id) {
     // as the game's update kept apart, and romfs/, loose files (mods) over both. romfs/ works with stock kaiHEN too, over
     // romfs.bin and the title's)
     snprintf(from, sizeof from, HOME "/romfs.layer.bin"), snprintf(to, sizeof to, "%s/romfs.layer.bin", at);
-    if (exists(from) && !rename(from, to)) say("romfs.layer.bin moved in too: laid over romfs.bin\n");
+    if (!by_path && exists(from) && !rename(from, to)) say("romfs.layer.bin moved in too: laid over romfs.bin\n");
     snprintf(from, sizeof from, HOME "/romfs"), snprintf(to, sizeof to, "%s/romfs", at);
-    if (is_dir(from) && !rename(from, to)) say("romfs/ (loose files, mods) moved in too: laid over the game's files\n");
+    if (!by_path && is_dir(from) && !rename(from, to)) say("romfs/ (loose files, mods) moved in too: laid over the game's files\n");
     // (with Whole RomFS, the modified kaiHEN also serves the title's main.npdm with the game's own system resource size, named by
     // an empty file in its exefs folder: main.npdm.srs.<8 hex digits>. Any left there before is taken out first)
     if (cfg.whole) {
@@ -520,6 +570,22 @@ static int move_in(u64 folder_id) {
         if (mark && !fclose(mark)) say("main.npdm's system resource size: the game's own, %u KB (served by the modified kaiHEN)\n",
                                        (unsigned)(LFS_SRS >> 10));
         else say("main.npdm's system resource size couldn't be set: the title's own is used\n");
+        // (kaiHEN 20261201's name for the mark: romfs.replace. Made anew; Put back takes it out)
+        snprintf(name, sizeof name, "%s/romfs.replace", at);
+        mark = fopen(name, "w");
+        if (!mark || fclose(mark)) say("romfs.replace couldn't be put in: kaiHEN 20261201 lays the files over the title's\n");
+    }
+    // (the title's main.npdm with the game's header fields, and the service stand-in: for a title other than the game itself)
+    if (donor) {
+        if (!npdm_made(at, donor, folder_of(folder_id), LFS_SRS, LFS_STACK, LFS_KIND == 4 ? LFS_FLAGS : -1) && !is_32bit(donor)) {
+            say("a 32-bit game in a 64-bit title's place needs the title's main.npdm made 32-bit, and it couldn't be: nothing started\n");
+            put_back();
+            return -1;
+        }
+        // (the module is 64-bit code: a 32-bit game's process can't load it)
+        if (cfg.standin && LFS_KIND != 4) standin_in(at, STANDIN_NSO, title_services(donor));
+        else say(LFS_KIND == 4 ? "the service stand-in isn't put in a 32-bit game (it is 64-bit code): a service the title doesn't allow is refused\n"
+                               : "Service stand-ins: No: a service the title doesn't allow is refused, as the console does\n");
     }
     // (the name filter without its service: when the game has a copy of its sdk made so (tools/layered.py, ngc_sdk) and its Donor
     // options say so (the default), that copy is moved in as the game's sdk, and the game's own set aside as sdk.nx2 beside it;
@@ -535,7 +601,7 @@ static int move_in(u64 folder_id) {
         } else say("the name filter: the game's sdk with a filter that needs no service (Donor options: Name filter stand-in)\n");
     }
     // (the mods turned on, from the game's folder of them: moved in over its files, and back at Put back; lfs_core.h)
-    mods_in(HOME, at);
+    mods_in(HOME, at, by_path);
     say("the game's code and files are in %s\n", at);
     return 0;
 }
@@ -648,6 +714,8 @@ int main(int argc, char **argv) {
     if ((host >> 56) == 0x04 && has(base01(host))) host = base01(host);  // (an enhanced edition: its 01 record)
     lfs_host = host;
     lfs_aspace = LFS_ASPACE;
+    lfs_bits_swap = LFS_KIND == 4 && LFS_FLAGS >= 0 && hen_serves_npdm();
+    if (lfs_bits_swap) say("kaiHEN 20261201 or later: this 32-bit game may run in place of a 64-bit title too, made 32-bit by its main.npdm\n");
     lfs_srs = cfg.whole ? 0 : LFS_SRS;  // (with Whole RomFS the modified kaiHEN gives the game its own size: no title is left out)
     lfs_self = LFS_TITLE;
     say("titles on the console (with any game card it knows): %d; this program was started over %016llx\n", lfs_n, (unsigned long long)host);
@@ -698,7 +766,7 @@ int main(int argc, char **argv) {
         name_of(donor, dname, sizeof dname);
         if (!dname[0]) snprintf(dname, sizeof dname, "the title %016llx", (unsigned long long)donor);
         u64 sz = 0, jn = 0;
-        if (LFS_KIND == 4 && !is_self(donor) && donor != warned_bits && !is_32bit(donor)) {  // (a title whose kind can't be read)
+        if (LFS_KIND == 4 && !is_self(donor) && donor != warned_bits && !is_32bit(donor) && !(lfs_bits_swap && !bits_unknown(donor))) {  // (a title whose kind can't be read)
             warned_bits = donor;
             say("the donor's kind can't be read: it may be 64-bit\n");
             snprintf(reason, sizeof reason, "Careful: whether %s is a 32-bit game can't be read on this console. This game is 32-bit, "
@@ -706,7 +774,8 @@ int main(int argc, char **argv) {
                      "error; nothing is damaged, and Put back and restore saves puts everything back). + starts it all the same.", dname);
             continue;
         }
-        if (LFS_KIND == 4 && !is_self(donor) && !is_32bit(donor) && donor != bits_yes && !(bits_asked(dname) && (bits_yes = donor))) {  // (the yellow note passed: red, once more)
+        if (LFS_KIND == 4 && !is_self(donor) && !is_32bit(donor) && !(lfs_bits_swap && !bits_unknown(donor)) && donor != bits_yes &&
+            !(bits_asked(dname) && (bits_yes = donor))) {  // (the yellow note passed: red, once more)
             say("not started: the donor's kind can't be read, and the second question was answered no\n");
             warned_bits = 0;
             snprintf(reason, sizeof reason, "Not started. Choose a title you know is a 32-bit game (or this game itself, if it is "
@@ -734,6 +803,10 @@ int main(int argc, char **argv) {
             allowed = allowed_ngc;
         }
         static char missing_svc[400];
+        // (with the service stand-in on, a refused service doesn't close the game: not warned of)
+        static char with_standin[1400];
+        if (allowed && cfg.standin && LFS_KIND != 4 && exists(STANDIN_NSO))
+            allowed = standin_allowed(allowed, LFS_SERVICES, with_standin, sizeof with_standin);
         if (allowed && donor != warned_svc && services_missing(LFS_SERVICES, allowed, missing_svc, sizeof missing_svc)) {
             warned_svc = donor;
             say("services the game uses that %016llx doesn't allow: %s\n", (unsigned long long)donor, missing_svc);
@@ -799,7 +872,7 @@ int main(int argc, char **argv) {
         say("in place already: nothing moved, the saves already swapped in\n");
     } else {
     if (use_slot) back_up_saves(donor);
-    if (move_in(run) < 0) {
+    if (move_in(run, is_self(donor) ? 0 : donor) < 0) {
         message('!', "The game couldn't be put in place", "Its code or files couldn't be moved (the game's files are to be one "
                 "romfs.bin, on an exFAT card). Nothing was started.", LOGNOTE);
         goto end;

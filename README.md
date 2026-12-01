@@ -34,8 +34,11 @@ port, nothing relinked or translated. The game runs with its own graphics driver
 
 ## What you need
 
-- A Switch 2 with **kaiHEN 20261128.1 or later** (its LayeredFS can replace a game's code), and an **exFAT** SD card (a game's
-  files are one file of several GB).
+- A Switch 2 with **kaiHEN 20261201 or later and the modified HEN** attached to each release (a fork of kaiHEN's HEN, one build
+  for the official 20261201 and one for Civ-Autoloader's 20261201.2; it replaces one file, `sd:/kaihen/bin/hen/main`). The
+  compatibility of this version comes from both: 20261201 serves the title's `main.npdm` with the game's own header, and the
+  modified HEN reads the game's files and mods where they are. An earlier kaiHEN (20261128.1 at least) still starts games the
+  earlier way, with fewer of them running. And an **exFAT** SD card (a game's files are one file of several GB).
 - On the PC: Python 3, **devkitPro** with **ounce-devkit** (libounce), and for a Switch game's NSP or game card dump (XCI) `pycryptodomex` and your
   console's keys (`~/.switch/prod.keys`); for a Switch 2 game's NUP `zstandard` and `lz4`. `python nx2layered.py setup` says what
   is missing.
@@ -46,10 +49,13 @@ port, nothing relinked or translated. The game runs with its own graphics driver
 | A Switch game (it runs in the console's compatibility mode) | another 64-bit Switch game with no Switch 2 Edition |
 | A native Switch 2 game | another native Switch 2 game |
 | A Switch 2 Edition, or a Switch game whose update is made for Switch 2 | another Switch 2 Edition first, else any 64-bit Switch game |
-| A 32-bit Switch game | another 32-bit Switch game of the same address space, or itself |
+| A 32-bit Switch game | another 32-bit Switch game of the same address space, or itself; with kaiHEN 20261201, else a 64-bit Switch game |
 
 A 32-bit Switch game can run only in place of a 32-bit title: the process is made from the installed title's description, and a
-64-bit one can't run 32-bit code (tried: the console closes the game with an error). Whether an installed title is 32 or 64-bit
+64-bit one can't run 32-bit code (tried: the console closes the game with an error). With **kaiHEN 20261201** or later, the
+launcher puts the title's own `main.npdm` in the game's code with the game's flags (32-bit, its address space), which 20261201
+serves since its signed part and permissions are unchanged, so a 64-bit title becomes a possible donor too, after the 32-bit
+ones (not yet tried on a console). Whether an installed title is 32 or 64-bit
 is read on the console (its `main.npdm`, through kaiHEN), game cards included, and shown in the settings before a start. A title
 whose description can't be read (its game card isn't in) is taken as 64-bit; a 32-bit game runs in place of one only when it is
 chosen by hand, after a yellow note and then a red question.
@@ -99,8 +105,13 @@ insert it, close the title from HOME, and open that game.
 
 - **Whole RomFS** (each game's settings, **Yes** by default): the game's `romfs.bin` is served as its whole RomFS, in place of the
   title's own, which a game of more than about 10,000 files needs to start with its own files (stock kaiHEN lays a `romfs.bin`
-  over the title's one file at a time, and runs a game of many files without them). This takes a **modified kaiHEN** (a fork);
-  with stock kaiHEN the setting makes no difference either way.
+  over the title's one file at a time, and runs a game of many files without them). This takes **kaiHEN 20261201** or later
+  (its `romfs.replace`) or the nx2 fork; with an earlier kaiHEN the setting makes no difference either way.
+- **Nothing of the files moved** (the nx2 fork of kaiHEN 20261201 only): its HEN reads a small file in the title's place,
+  `nx2.ini`, that names where the game's `romfs.bin`, its layer, its `romfs/` and its mods' `romfs/` folders are (up to five
+  folders). The launcher writes that file instead of moving them in, and Put back removes it; only the code (`exefs/`) is still
+  moved (renamed). With another kaiHEN, or more folders than fit, the files are moved in as before. `paths=0` in the game's
+  `donor.cfg` turns it off.
 - **Mods**: each mod is a folder of `/nx2/<name>/mods/`: `romfs/` holds files laid over the game's own (the same paths as in
   the game; new files can be added too), `exefs/` code files in place of the game's (`main` and the like), and `about.txt`, if
   there, says what it is. The **Mods** row of the settings (and of Donor options) opens the list: each mod with its files, and
@@ -133,12 +144,18 @@ insert it, close the title from HOME, and open that game.
 
 - The game runs with the installed title's description (its `main.npdm`, which the console checks and can't be replaced): its
   permissions, its memory, its main thread. A game that asks for something that title doesn't have may not start.
-- **The memory the console keeps for the game's process** (its system resource size): with Whole RomFS and the modified kaiHEN,
-  the game gets its own (the fork serves the title's `main.npdm` with the game's size, and nothing else of it changed). With
+- **The memory the console keeps for the game's process** (its system resource size): with Whole RomFS and kaiHEN 20261201 or
+  the fork, the game gets its own: the launcher puts the title's own `main.npdm` in the game's code with the game's size and main
+  thread stack where they are larger, which kaiHEN 20261201 serves since its signed part and permissions are the title's
+  (Put back removes it). With
   Whole RomFS set to No, a title that keeps less than the game asks for isn't chosen, since a game that asks for more closes as it
   starts: with stock kaiHEN, set it to No for such a game.
-- **Services**: before a start, the settings say when the title doesn't allow services the game uses (each `main.npdm` lists
-  them). The game may then close with an error when it uses one; **+** starts it all the same.
+- **Services**: the game is refused the services the title doesn't allow it (each `main.npdm` lists them), and a refusal
+  usually closes it. With Donor options' **Service stand-ins** (advanced) **Yes**, the default, and kaiHEN 20261201 or later,
+  a module put in the game's code (the kaiHEN fork's `standin`, `/switch/nx2-layered/standin.nso`) answers such a service with
+  nothing instead: what the game does with it (the network, say) doesn't work, and the game goes on. Graphics, input, files and
+  sound are never stood in for. With it off, the settings say before a start when the title doesn't allow services the game
+  uses, and **+** starts it all the same.
 - **The name filter**: a game that checks a name as it is entered (the console's profanity filter) closes there in place of a
   title that doesn't allow that filter. `make` gives such a game a copy of its own `sdk` whose filter needs no service and lets
   every name through, and the game runs with it when Donor options' **Name filter stand-in** (advanced) is **Yes**, the default.
@@ -172,4 +189,4 @@ time its program (or Donor options) is opened.
 
 ## License
 
-MIT (LICENSE). kaiHEN, devkitPro and ounce-devkit are their authors'.
+MIT (LICENSE). kaiHEN, devkitPro and ounce-devkit are their authors'. `layered/standin.nso` (the service stand-in) is built from the kaiHEN fork's `standin/` and is GPL-2.0-only as kaiHEN is; its source is in [Olmectron/kaihen](https://github.com/Olmectron/kaihen/tree/nx2-20261201/standin).

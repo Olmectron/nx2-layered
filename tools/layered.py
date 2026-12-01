@@ -38,7 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\',
 sys.path.insert(0, f'{ROOT}/tools')
 import devkit as B  # noqa: E402  (the compiler and its flags)
 
-VERSION = '0.1.6'  # (nx2-layered's: its programs show it)
+VERSION = '0.2.0'  # (nx2-layered's: its programs show it)
 MODULES = ['rtld', 'main'] + [f'subsdk{k}' for k in range(10)] + ['sdk']
 
 
@@ -233,11 +233,14 @@ def make(name, shown=None, save_size=None):
         if info.get('switch2'):
             sys.exit(f'{name}: a 32-bit game of a Switch 2? Not a kind this tool knows.')
         kind, aspace = 4, (d[0x0C] >> 1) & 7
-        print(f'{name}: a 32-bit game (address space {aspace}): it runs in place of a 32-bit Switch title only, with the same address space')
+        print(f'{name}: a 32-bit game (address space {aspace}): it runs in place of a 32-bit Switch title with the same address space; '
+              'with kaiHEN 20261201 or later, of a 64-bit one too (made 32-bit by its main.npdm)')
     # its system resource size (main.npdm's word at 0x14): the memory the kernel keeps for its process. It runs with its donor's
     # main.npdm, so a title that keeps less isn't taken (lfs_donor.h, srs_fits): one asking for 16 MB closed at once in place of a
     # title that keeps none
     srs = struct.unpack_from('<I', d, 0x14)[0] if d[:4] == b'META' else 0
+    # (and its main thread's stack, 0x1C: kaiHEN 20261201 lets the title's main.npdm be served with both, the launcher's npdm_made)
+    stack = struct.unpack_from('<I', d, 0x1C)[0] if d[:4] == b'META' else 0
     if srs:
         print(f'{name}: needs {srs >> 20} MB of system resources: it runs in place of a title that keeps as much only')
     services = npdm_services(d)
@@ -271,7 +274,7 @@ def make(name, shown=None, save_size=None):
     cflags, _ = B.target_flags('switch2')
     elf = f'{obj}/launcher.elf'
     B.run([B.GCC, *B.ARCH, '-O2', '-Wall', *cflags, f'-DLFS_NAME="{name}"', f'-DLFS_DISPLAY="{display}"', f'-DLFS_TITLE=0x{title:016x}ull',
-           f'-DLFS_KIND={kind}', f'-DLFS_ASPACE={aspace}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'-DLFS_SRS={srs}u', '-DLFS_SERVICES="' + ''.join(s + ' ' for s in services) + '"', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
+           f'-DLFS_KIND={kind}', f'-DLFS_ASPACE={aspace}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'-DLFS_SRS={srs}u', f'-DLFS_STACK={stack}u', f'-DLFS_FLAGS={d[0x0C] if d[:4] == b"META" else -1}', '-DLFS_SERVICES="' + ''.join(s + ' ' for s in services) + '"', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
     for old in ('ngc-stand-in.nso', 'ngc-sdk.nso'):  # (the name filter without its service, made anew; and the first try's)
         if os.path.isfile(f'{obj}/{old}'):
             os.remove(f'{obj}/{old}')
@@ -484,6 +487,28 @@ def tool_icon(to, what):
     return to
 
 
+STANDIN = f'{ROOT}/layered/standin.nso'
+
+
+def container_probe():
+    """EXPERIMENT: out/nx2-container-probe.nro (layered/container_probe.c): whether the console's fs opens a game's RomFS straight
+    from an NSP, XCI or NCA on the card (sdmc:/nx2/container-probe.txt lists them), for kaiHEN to serve it without extracting."""
+    if not os.path.isfile(f'{ROOT}/layered/container_probe.c'):
+        sys.exit("the container probe (layered/container_probe.c) isn't in this copy: it is an internal experiment, not part of the published tool.")
+    cflags, _ = B.target_flags('switch2')
+    obj = f'{ROOT}/build/nx2-container-probe'
+    os.makedirs(obj, exist_ok=True)
+    elf = f'{obj}/probe.elf'
+    B.run([B.GCC, *B.ARCH, '-O2', '-Wall', *cflags, f'{ROOT}/layered/container_probe.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs',
+           f'-L{B.DKP}/libounce/lib', '-lnx'])
+    nacp = f'{obj}/probe.nacp'
+    B.run([f'{B.DKP}/tools/bin/nacptool', '--create', '(nx2) container probe', 'nx2-layered', VERSION, nacp])
+    os.makedirs(f'{ROOT}/out', exist_ok=True)
+    nro = f'{ROOT}/out/nx2-container-probe.nro'
+    B.run([f'{B.DKP}/tools/bin/elf2nro', elf, nro, f'--nacp={nacp}'])
+    print(f'{nro}: put it in /switch/, list containers in sdmc:/nx2/container-probe.txt, run it; read sdmc:/nx2/container-probe-result.txt')
+
+
 def build_tools():
     nros = []
     cflags, _ = B.target_flags('switch2')
@@ -501,6 +526,10 @@ def build_tools():
         B.run([f'{B.DKP}/tools/bin/elf2nro', elf, nro, f'--nacp={nacp}'] + ([f'--icon={icon}'] if icon else []))
         print(f'{nro}: {os.path.getsize(nro) >> 10} KB, "{shown}"')
         nros.append((nro, f'/switch/nx2-layered/{name}.nro'))
+    # (the service stand-in, the kaiHEN fork's standin/ module (built there: make in standin/), the same for every game: the
+    # launcher puts a copy in a free subsdk slot of the game's code, with the title's services written into it)
+    if os.path.isfile(STANDIN):
+        nros.append((STANDIN, '/switch/nx2-layered/standin.nso'))
     return nros
 
 
@@ -566,6 +595,8 @@ def main():
         make(a[1], shown, save_size)
     elif a and a[0] in ('tools', 'restore', 'options'):
         tools(opt('--sd'), opt('--ftp'))
+    elif a and a[0] == 'container-probe':
+        container_probe()
     elif len(a) >= 2 and a[0] == 'probe':
         probe(a[1])
     elif len(a) >= 2 and a[0] == 'install':

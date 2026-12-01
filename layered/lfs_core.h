@@ -241,15 +241,48 @@ static int mods_out(const char *home, const char *at) {
     }
     return bad ? -1 : 0;
 }
+// Whether kaiHEN's HEN on the card is the nx2 fork's that reads nx2.ini (sdmc:/kaihen/contents/<id>/nx2.ini: where the title's
+// RomFS image and mod folders are, so that they needn't be moved in): its file has that name in it. Read once.
+static int hen_has(const char *text) {
+    FILE *f = fopen("sdmc:/kaihen/bin/hen/main", "rb");
+    if (!f) return 0;
+    static char buf[0x4000 + 32];
+    const size_t want = strlen(text);
+    size_t keep = 0, got;
+    int known = 0;
+    while (!known && (got = fread(buf + keep, 1, sizeof buf - keep, f)) > 0) {
+        const size_t len = keep + got;
+        for (size_t k = 0; k + want <= len && !known; k++)
+            if (!memcmp(buf + k, text, want)) known = 1;
+        keep = len >= want - 1 ? want - 1 : len;
+        memmove(buf, buf + len - keep, keep);
+    }
+    fclose(f);
+    return known;
+}
+static int hen_reads_nx2ini(void) {
+    static int known = -1;
+    if (known < 0) known = hen_has("nx2.ini");
+    return known;
+}
+// Whether kaiHEN on the card is 20261201 or later, which serves a main.npdm put in a game's code when its signed part and
+// permissions are the title's (and came with romfs.replace, whose name its HEN has in it). Read once.
+static int hen_serves_npdm(void) {
+    static int known = -1;
+    if (known < 0) known = hen_has(".replace");
+    return known;
+}
 typedef struct {
     FILE *log;
     const char *at, *mod_dir;
     char **dst, **src;  // (the moves done so far, live: to give an earlier mod's file back when a later one has it too)
     int n, cap, moved, failed, set_aside;
+    int by_path;  // (the mods' romfs/ named by nx2.ini instead: only exefs/ moved)
 } ModsIn;
 static void mod_file_in(const char *rel, void *ctx) {
     ModsIn *m = ctx;
     if (strncmp(rel, "romfs/", 6) && strncmp(rel, "exefs/", 6)) return;  // (only those: Code/, about.txt and the like stay)
+    if (m->by_path && !strncmp(rel, "romfs/", 6)) return;
     if (!strncmp(rel, "exefs/", 6) && strchr(rel + 6, '/')) return;  // (exefs/ is one level)
     char dst[900], src[900];
     snprintf(dst, sizeof dst, "%s/%s", m->at, rel), snprintf(src, sizeof src, "%s/%s", m->mod_dir, rel);
@@ -289,7 +322,7 @@ static void mod_file_in(const char *rel, void *ctx) {
     m->moved++;
 }
 // The mods turned on moved into the title's place (at), as said above. 0, or -1 when the record can't be written (nothing moved).
-static int mods_in(const char *home, const char *at) {
+static int mods_in(const char *home, const char *at, int by_path) {
     static char names[64][64];
     const int n = mods_on_list(home, names, 64);
     if (!n) {
@@ -299,7 +332,7 @@ static int mods_in(const char *home, const char *at) {
     char log_path[300];
     snprintf(log_path, sizeof log_path, "%s/" MODS_IN_LOG, home);
     ModsIn m = {0};
-    m.at = at;
+    m.at = at, m.by_path = by_path;
     if (!(m.log = fopen(log_path, "a"))) {
         say("mods: the record of their moves (%s) can't be written: none put in\n", log_path);
         return -1;
@@ -319,6 +352,172 @@ static int mods_in(const char *home, const char *at) {
     return 0;
 }
 
+
+// ---------------------------------------------------------------- kaiHEN 20261201: the title's main.npdm, the service stand-in
+// kaiHEN 20261201 serves a main.npdm put in the game's exefs/ in place of the title's when its ACID and ACI0 (the signed part,
+// and the permissions) are the title's own: only the header before them changes. So the title's own (its copy,
+// sdmc:/nx2/.npdm/<title>.npdm, kept when the title was looked at) is put there with the game's system resource size (the memory
+// the kernel keeps for the process's objects) and its main thread's stack, where they are larger. Earlier kaiHEN without that
+// check serves it too (it is the title's, signed as it is); with a check that refuses it, the title's own is used. Its mark,
+// main.npdm.nx2, tells Put back that it is the launcher's (stand_in_out, lfs_core.h).
+// (game_flags: a 32-bit game's flags byte, 0x0C (bit 0 clear: 32-bit; bits 1-3 its address space), put in when the title is
+// 64-bit, so that its process is made 32-bit; -1 for a 64-bit game)
+// (the copy is the program that runs: run, an enhanced edition's 04; donor, its record, only when it is the same program. Returns
+// 0 when a 32-bit game's process would be made 64-bit (its flags not put in); 1 otherwise)
+static int npdm_made(const char *at, u64 donor, u64 run, u32 game_srs, u32 game_stack, int game_flags) {
+    static u8 d[0x10000];
+    char p[128], to[300];
+    size_t size = 0;
+    const u64 ids[2] = {run, donor};
+    const int tries = (donor & ~0xFFFull) == (run & ~0xFFFull) ? 2 : 1;
+    for (int k = 0; k < tries && !size; k++) {
+        snprintf(p, sizeof p, "sdmc:/nx2/.npdm/%016llx.npdm", (unsigned long long)ids[k]);
+        FILE *f = fopen(p, "rb");
+        if (!f) continue;
+        size = fread(d, 1, sizeof d, f);
+        fclose(f);
+        if (size < 0x80 || size == sizeof d || memcmp(d, "META", 4)) size = 0;
+    }
+    const int want32 = game_flags >= 0 && !(game_flags & 1);
+    if (!size) {
+        say("main.npdm: the title's own wasn't read, so it is used as it is (the game's system resource size and stack aren't set)\n");
+        return !want32;
+    }
+    u32 srs, stack;
+    memcpy(&srs, d + 0x14, 4), memcpy(&stack, d + 0x1C, 4);
+    const u32 want_srs = game_srs > srs ? game_srs : srs, want_stack = game_stack > stack ? game_stack : stack;
+    const int bits = game_flags >= 0 && !(game_flags & 1) && (d[0x0C] & 1);
+    if (bits) {
+        say("main.npdm: the title is 64-bit and the game 32-bit: its flags byte made the game's (%02x, was %02x)\n",
+            (unsigned)game_flags & 0xFF, (unsigned)d[0x0C]);
+        d[0x0C] = (u8)game_flags;
+    }
+    if (want_srs == srs && want_stack == stack && !bits) {
+        say("main.npdm: the title's own fits the game (system resources %u KB, stack %u KB)\n", srs >> 10, stack >> 10);
+        return !want32 || !(d[0x0C] & 1);
+    }
+    memcpy(d + 0x14, &want_srs, 4), memcpy(d + 0x1C, &want_stack, 4);
+    // (a main.npdm of the game's own in its code (nx2-flow's games have one; kaiHEN serves it only when it is the title's) set
+    // aside as main.npdm.game.nx2, and given back at Put back)
+    char own[300], aside_own[300];
+    snprintf(own, sizeof own, "%s/exefs/main.npdm", at), snprintf(aside_own, sizeof aside_own, "%s/exefs/main.npdm.game.nx2", at);
+    if (exists(own) && (exists(aside_own) || rename(own, aside_own))) {
+        say("main.npdm: the game's own couldn't be set aside, so the title's isn't put in\n");
+        return !bits;
+    }
+    snprintf(to, sizeof to, "%s/exefs/main.npdm.nx2", at);
+    FILE *mark = fopen(to, "w");
+    if (!mark || fclose(mark)) {
+        say("main.npdm: its mark couldn't be written, so none is put in\n");
+        if (exists(aside_own)) rename(aside_own, own);
+        return !bits;
+    }
+    snprintf(to, sizeof to, "%s/exefs/main.npdm", at);
+    FILE *f = fopen(to, "wb");
+    const int ok = f && fwrite(d, 1, size, f) == size;
+    if (f && fclose(f)) f = NULL;
+    if (ok && f) say("main.npdm: the title's own, with the game's system resources %u KB (the title's %u) and stack %u KB (%u); "
+                     "kaiHEN 20261201 serves it\n", want_srs >> 10, srs >> 10, want_stack >> 10, stack >> 10);
+    else {
+        remove(to);
+        snprintf(to, sizeof to, "%s/exefs/main.npdm.nx2", at), remove(to);
+        if (exists(aside_own)) rename(aside_own, own);
+        say("main.npdm couldn't be written: the title's own is used\n");
+        return !bits;
+    }
+    return 1;
+}
+
+// Whether the stand-in module answers a refused service of this name (as the kaiHEN fork's standin.c decides: never the core
+// ones, and not the forms an SDK asks for first and gets past). Those may be taken as allowed in the services warning.
+static int standin_covers(const char *n) {
+    static const char *const core[] = {"nv", "vi:", "dispdrv", "gsv", "hid", "fsp", "applet", "aud", "ldr", "sm:", "lm", "apm",
+                                       "set", "time", "pl:", "ro:", "pm:"};
+    for (size_t k = 0; k < sizeof core / sizeof *core; k++)
+        if (!strncmp(n, core[k], strlen(core[k]))) return 0;
+    const char *colon = strchr(n, ':');
+    static const char *const first[] = {":a", ":s", ":sys", ":m", ":r"};
+    for (size_t k = 0; colon && k < sizeof first / sizeof *first; k++)
+        if (!strcmp(colon, first[k])) return 0;
+    return 1;
+}
+// The title's services, and those of the game's ("name " each) that the stand-in answers: what the services warning takes as
+// allowed when the stand-in goes in. out is the list.
+static const char *standin_allowed(const char *allowed, const char *game, char *out, size_t size) {
+    snprintf(out, size, "%s", allowed ? allowed : "");
+    for (const char *c = game; *c;) {
+        while (*c == ' ') c++;
+        const size_t n = strcspn(c, " ");
+        char name[16];
+        if (n && n < sizeof name) {
+            memcpy(name, c, n), name[n] = 0;
+            const size_t used = strlen(out);
+            if (standin_covers(name) && used + n + 2 < size) snprintf(out + used, size - used, " %s", name);
+        }
+        c += n;
+    }
+    return out;
+}
+
+// The stand-in module (the kaiHEN fork's standin/; nso: its file on the card): when the console refuses the game a service
+// the title doesn't allow, it gives the game a session that answers with nothing instead of the refusal that closes it. Put in
+// the highest subsdk slot the game has a stub for (kaiHEN gives it the next free slot), that stub set aside as <slot>.stub.nx2,
+// as Put back expects (stand_in_out, lfs_core.h). The title's services are written into it, so that a refusal the game's SDK
+// gets past by asking for another form of the service is left alone.
+static void standin_in(const char *at, const char *nso, const char *allowed) {
+    static u8 m[0x10000];
+    FILE *f = fopen(nso, "rb");
+    if (!f) {
+        say("the service stand-in isn't on the card (%s): a service the title doesn't allow is refused as before\n", nso);
+        return;
+    }
+    const size_t size = fread(m, 1, sizeof m, f);
+    fclose(f);
+    static const char magic[16] = "NX2STANDIN-SAC1";
+    u8 *list = NULL;
+    // (byte by byte: the plain NSO's segments follow one another unaligned)
+    for (size_t k = 0; size >= 0x100 && k + 16 + 8 + 192 * 8 <= size && !list; k++)
+        if (!memcmp(m + k, magic, 16)) list = m + k + 16;
+    if (size < 0x100 || size == sizeof m || memcmp(m, "NSO0", 4) || !list) {
+        say("the service stand-in on the card isn't one this knows (an older or compressed file): not put in\n");
+        return;
+    }
+    u32 count = 0;
+    memset(list + 8, 0, 192 * 8);
+    for (const char *c = allowed ? allowed : ""; *c && count < 192;) {
+        while (*c == ' ') c++;
+        size_t n = strcspn(c, " ");
+        if (n && n <= 8) memcpy(list + 8 + 8 * count++, c, n);
+        c += n;
+    }
+    memcpy(list, &count, 4);
+    char stub[300], aside[300], slot[300];
+    int k = 9;
+    for (; k >= 0; k--) {
+        snprintf(stub, sizeof stub, "%s/exefs/subsdk%d.stub", at, k), snprintf(slot, sizeof slot, "%s/exefs/subsdk%d", at, k);
+        if (exists(stub) && !exists(slot)) break;
+    }
+    if (k < 0) {
+        say("the service stand-in: the game has every subsdk slot, none is free for it: not put in\n");
+        return;
+    }
+    snprintf(aside, sizeof aside, "%s.nx2", stub);
+    if (exists(aside) || rename(stub, aside)) {
+        say("the service stand-in: %s couldn't be set aside: not put in\n", stub);
+        return;
+    }
+    f = fopen(slot, "wb");
+    const int ok = f && fwrite(m, 1, size, f) == size;
+    if (f && fclose(f)) f = NULL;
+    if (ok && f) {
+        say("the service stand-in put in as subsdk%d, with the title's %u services: a service it doesn't allow is answered with "
+            "nothing instead of closing the game\n", k, (unsigned)count);
+        return;
+    }
+    remove(slot);
+    rename(aside, stub);
+    say("the service stand-in couldn't be written: not put in\n");
+}
 
 // ---------------------------------------------------------------- what an earlier start moved, put back
 static int swap_out(u64 donor_folder, const char *game, int slot, const char *root);  // (the saves: below)
@@ -352,6 +551,16 @@ static void stand_in_out(const char *exefs, const char *home) {
             snprintf(names[n++], sizeof names[0], "%s", e->d_name);
     }
     closedir(d);
+    // (the main.npdm the launcher made for kaiHEN 20261201 (the title's own with the game's header fields), told by its mark
+    // main.npdm.nx2: both removed. A main.npdm without the mark isn't the launcher's, and stays)
+    char made[400], mark[400];
+    snprintf(made, sizeof made, "%s/main.npdm", exefs), snprintf(mark, sizeof mark, "%s/main.npdm.nx2", exefs);
+    if (exists(mark)) {  // (the mark stays while the made one does, so that a later Put back knows it again)
+        if (exists(made) && remove(made)) say("  %s not removed\n", made);
+        else remove(mark);
+    }
+    snprintf(mark, sizeof mark, "%s/main.npdm.game.nx2", exefs);  // (the game's own, set aside by npdm_made: given back)
+    if (exists(mark) && !exists(made) && rename(mark, made)) say("  %s not put back as %s\n", mark, made);
     for (int k = 0; k < n; k++) {
         char from[400], to[400];
         snprintf(from, sizeof from, "%s/%s", exefs, names[k]);
@@ -361,7 +570,10 @@ static void stand_in_out(const char *exefs, const char *home) {
         }
         const size_t len = strlen(names[k]);
         snprintf(to, sizeof to, "%s/%.*s", exefs, (int)(len - 9), names[k]);  // (the module: "subsdk9")
-        remove(to);
+        if (exists(to) && remove(to)) {  // (its stub stays set aside while the module is there)
+            say("  %s not removed\n", to);
+            continue;
+        }
         snprintf(to, sizeof to, "%s/%.*s", exefs, (int)(len - 4), names[k]);  // (its stub: "subsdk9.stub")
         if (rename(from, to)) say("  %s not put back as %s\n", from, to);
     }
@@ -400,6 +612,12 @@ static int put_back_at(const char *state, const char *root) {
     // (an empty mark: when the game's folder has one already, the one in kaiHEN's folder is only taken out. Moved over it, the
     // rename failed and the mark stayed in the title's place, to be set aside as that title's own mods at the next start)
     if (exists(from) && (exists(to) ? remove(from) : rename(from, to))) say("  %s not moved back to %s\n", from, to), bad = 1;
+    // (romfs.replace, kaiHEN 20261201's name for the same mark: the launcher makes it anew at each start, so it is only taken out;
+    // and nx2.ini, the nx2 fork's paths file, the same)
+    snprintf(from, sizeof from, "%s/romfs.replace", at);
+    if (exists(from) && remove(from)) say("  %s not removed\n", from), bad = 1;
+    snprintf(from, sizeof from, "%s/nx2.ini", at);
+    if (exists(from) && remove(from)) say("  %s not removed\n", from), bad = 1;
     snprintf(from, sizeof from, "%s/romfs.layer.bin", at), snprintf(to, sizeof to, "%s/romfs.layer.bin", home);  // (its layer)
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs", at), snprintf(to, sizeof to, "%s/romfs", home);  // (its loose files)
