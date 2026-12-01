@@ -487,8 +487,11 @@ static int paths_in(const char *at) {
 }
 
 // (folder_id: the program id the donor runs with, which names its kaiHEN folder — a Switch 2 Edition's 04, not its 01 record id;
-// donor: its record, for its main.npdm's copy and its services, 0 when it is the game itself)
-static int move_in(u64 folder_id, u64 donor) {
+// donor: its record, for its main.npdm's copy and its services, 0 when it is the game itself; slot: the save slot it plays
+// with, 0 the console's own saves)
+static int saves_on_card;  // (set by move_in: the stand-in module serves the game's saves from the card, so none are swapped)
+static int move_in(u64 folder_id, u64 donor, int slot) {
+    saves_on_card = 0;
     char at[256], from[256], to[256];
     snprintf(at, sizeof at, CONTENTS "/%016llx", (unsigned long long)folder_of(folder_id));
     if (!exists(HOME "/exefs/main") || !exists(HOME "/romfs.bin")) {
@@ -583,7 +586,20 @@ static int move_in(u64 folder_id, u64 donor) {
             return -1;
         }
         // (the module is 64-bit code: a 32-bit game's process can't load it)
-        if (cfg.standin && LFS_KIND != 4) standin_in(at, STANDIN_NSO, title_services(donor));
+        if (cfg.standin && LFS_KIND != 4) {
+            // (the saves straight from the card: the module opens the card through kaiHEN 20261201's RO; Donor options)
+            char sv[300] = "";
+            if (cfg.sdsaves && slot && hen_serves_npdm()) {
+                slot_dir(sv, sizeof sv, LFS_NAME, slot);
+                mkdirs_for(sv);  // (its parents)
+                mkdir(sv, 0777);
+            } else if (slot) {
+                say(cfg.sdsaves ? "saves: straight from the card needs kaiHEN 20261201 or later: swapped with the title's instead\n"
+                                : "Saves on the card: No (Donor options): swapped with the title's, as before\n");
+            }
+            saves_on_card = standin_in(at, STANDIN_NSO, title_services(donor), sv[0] ? sv : NULL, LFS_TITLE) == 2;
+            if (sv[0] && !saves_on_card) say("saves: the module on the card can't serve them (an earlier one?): swapped with the title's instead\n");
+        }
         else say(LFS_KIND == 4 ? "the service stand-in isn't put in a 32-bit game (it is 64-bit code): a service the title doesn't allow is refused\n"
                                : "Service stand-ins: No: a service the title doesn't allow is refused, as the console does\n");
     }
@@ -857,9 +873,32 @@ int main(int argc, char **argv) {
     // its own, and used as they are unless the settings chose a slot (cfg.selfsave): then they are swapped as any donor's are,
     // the console's own copied aside first and put back after
     const int use_slot = is_self(donor) ? cfg.selfsave : cfg.slot;
-    if (in_place && (folder_of(run) != st_folder || use_slot != (st_saves ? st_slot : 0))) {
+    // (the slot it is in place with: the one swapped in, or the one the module serves from the card)
+    const int st_card = in_place && state_card(STATE);
+    const int st_used = st_saves || st_card ? st_slot : 0;
+    if (in_place && st_card) {
+        // (its saves aren't swapped, so the module must still be in its code: the put back tried above may have taken it out
+        // before the title's folder refused the rest. Without it the game would save into the title's own)
+        char ex[300], name[64];
+        int there = 0;
+        snprintf(ex, sizeof ex, CONTENTS "/%016llx/exefs", (unsigned long long)st_folder);
+        for (int k = 0; k <= 9 && !there; k++) {
+            snprintf(name, sizeof name, "subsdk%d.stub.nx2", k);
+            if (!listed_in(ex, name)) continue;
+            snprintf(name, sizeof name, "subsdk%d", k);
+            there = listed_in(ex, name);
+        }
+        if (!there) {
+            say("not started: in place already with its saves on the card, and the module that serves them is no longer in its code\n");
+            message('!', "It can't be started as it is", "This game is in place of the title the homebrew menu was opened over, with its "
+                    "saves on the card, and part of it was already taken out. Close this title (HOME, then X), open the homebrew menu "
+                    "over another title, and open this again.", LOGNOTE);
+            goto end;
+        }
+    }
+    if (in_place && (folder_of(run) != st_folder || use_slot != st_used)) {
         say("not started: in place of %016llx already (slot %d), and another title or slot was chosen\n", (unsigned long long)st_folder,
-            st_saves ? st_slot : 0);
+            st_used);
         static char why2[700];
         snprintf(why2, sizeof why2, "%s is in place of the title the homebrew menu was opened over already (its slot %d), and that "
                  "title's files can't be moved while it runs. To start it as it is, choose that title and slot. To change them: "
@@ -869,15 +908,28 @@ int main(int argc, char **argv) {
         goto end;
     }
     if (in_place) {
-        say("in place already: nothing moved, the saves already swapped in\n");
+        say(st_card ? "in place already: nothing moved, its saves served from the card\n"
+                    : "in place already: nothing moved, the saves already swapped in\n");
     } else {
     if (use_slot) back_up_saves(donor);
-    if (move_in(run, is_self(donor) ? 0 : donor) < 0) {
+    if (move_in(run, is_self(donor) ? 0 : donor, use_slot) < 0) {
         message('!', "The game couldn't be put in place", "Its code or files couldn't be moved (the game's files are to be one "
                 "romfs.bin, on an exFAT card). Nothing was started.", LOGNOTE);
         goto end;
     }
-    if (use_slot) {
+    if (use_slot && saves_on_card) {
+        // (served from the card by the module: nothing swapped, so nothing to swap back; the state says no saves)
+        FILE *st = fopen(STATE, "w");
+        if (st) {
+            // (no saves swapped, and a 7th field: they are on the card. Put back reads six and swaps nothing)
+            fprintf(st, "%s %016llx %d %016llx %d %d 1\n", LFS_NAME, (unsigned long long)state_folder, state_kept,
+                    (unsigned long long)folder_of(donor), 0, use_slot);
+            fclose(st);
+        }
+        char sv[300];
+        slot_dir(sv, sizeof sv, LFS_NAME, use_slot);
+        say("saves: slot %d (%s), read and written there by the game itself; the title's own saves are left as they are\n", use_slot, sv);
+    } else if (use_slot) {
         prog_step(3);
         const int swapped = swap_in(donor, use_slot);
         FILE *st = fopen(STATE, "w");

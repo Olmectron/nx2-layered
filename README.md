@@ -13,8 +13,14 @@ port, nothing relinked or translated. The game runs with its own graphics driver
 > you, don't use it.
 
 > [!WARNING]
-> **This moves your installed games' saves around.** The console knows the game as the installed title it runs in place of, so
-> the game can only save into **that title's saves**. To keep the two apart, each time a game starts in a title's place:
+> **Saves.** The console knows the game as the installed title it runs in place of. By default the game's saves stay on the SD
+> card: it reads and writes them straight in its slot (`/nx2/<game>/save-lfs/`, or another of its 9 slots), and the installed
+> title's own saves are never touched. That takes kaiHEN 20261201 or later with the modified HEN, and the service stand-in
+> module; it isn't used for a 32-bit game. A card has no journal as the console's saves have: a game closed in the middle of a
+> save can leave it half written.
+>
+> When that can't be used, or with Donor options' **Saves on the card** set to **No** (for a game that has trouble saving), the
+> earlier way is used, which **moves your installed games' saves around**: each time a game starts in a title's place,
 >
 > 1. the title's saves (every user's) are copied to the card, and only if every copy is whole,
 > 2. each one is **emptied** and given the game's own saves from the card (`/nx2/<game>/save-lfs/`, or another of its 9 slots);
@@ -85,8 +91,8 @@ homebrew menu:
 
 - **Donor options**: for each game, the title it runs in place of (*Automatic*, *the title it is opened over*, *at random*, or *one
   title* chosen from those of the right kind), its **save slot** (1 to 9), whether it may run in place of its own installed copy,
-  **Whole RomFS**, its **mods** (below), whether its program shows its settings before it starts, and, as an advanced option,
-  the **name filter stand-in** (below).
+  **Whole RomFS**, its **mods** (below), whether its program shows its settings before it starts, and, as advanced options,
+  the **name filter stand-in**, the **service stand-ins** and **saves on the card** (below).
 - **Put back and restore saves**: puts back a game left in a title's place, that title's own mods and its own saves, with
   progress on screen. It can also put a title's saves back the way they were before any game ran in its place (after copying
   what it has now to `.donor-saves/<title>/before-restore/`; it asks first).
@@ -127,6 +133,12 @@ insert it, close the title from HOME, and open that game.
 
 ### Saves
 
+- **Saves on the card** (Donor options, advanced; **Yes** by default): the game reads and writes its saves straight in its
+  slot on the card, through the service stand-in module, and the title's saves on the console are left alone; nothing is
+  swapped, and Put back has no saves to move. **No**: the slot's saves are swapped with the title's while the game runs, as in
+  earlier versions. The saves are the same files either way (one folder per user in the slot), so the option can be changed at
+  any time. Only the account's saves are served this way; a game's device, cache or downloaded-data saves are still the
+  title's. Not used for a 32-bit game, with Service stand-ins set to No, or with a kaiHEN before 20261201: the log says when.
 - **In place of itself** (its own installed copy): the settings say so, and recommend the console's saves, which it uses by
   default; a save slot of the card can be chosen instead (the console's are then copied aside and put back after).
 - **A game whose dump doesn't say how large a save it needs** (some NUP dumps have no control data, and it isn't installed): its

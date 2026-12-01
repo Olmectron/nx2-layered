@@ -562,16 +562,17 @@ static void mods_screen(Game *g) {
 // The screen. starting: a direct program's, before it starts the game (+, or A on Start, start it; B leaves); else Donor
 // options' (B goes back). Returns 1 if the game is to be started. A tap on a row moves to it; a tap on the row there already
 // does what A does.
-enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_NGC, ROW_STANDIN, ROW_MODS, ROW_ASK, ROW_START };
+enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_NGC, ROW_STANDIN, ROW_SDSAVES, ROW_MODS, ROW_ASK, ROW_START };
 static int settings_screen(Game *g, int starting, const char *reason) {
     // (the rows shown, in order. The screen before a start leaves out whether the game may run in place of itself: Donor options
     // sets it, Yes by default; it has the Start button instead)
-    int list[10], rows = 0;
+    int list[11], rows = 0;
     list[rows++] = ROW_MODE, list[rows++] = ROW_TITLE, list[rows++] = ROW_SLOT;
     if (!starting) list[rows++] = ROW_SELF;
     list[rows++] = ROW_WHOLE;
     if (!starting) list[rows++] = ROW_NGC;  // (advanced: Donor options only)
     if (!starting) list[rows++] = ROW_STANDIN;
+    if (!starting) list[rows++] = ROW_SDSAVES;  // (Donor options only, as the other advanced ones)
     list[rows++] = ROW_MODS;
     list[rows++] = ROW_ASK;
     mods_read(g->folder);
@@ -586,12 +587,14 @@ static int settings_screen(Game *g, int starting, const char *reason) {
     for (;;) {
         if (!appletMainLoop()) return 0;
         u64 b = pressed();
-        const int step = rows > 7 ? 50 : rows > 6 ? 54 : 60;  // (as drawn below)
+        // (as drawn below. More than nine rows, Donor options' with its advanced ones, are drawn lower: the help keeps its room)
+        const int step = rows > 9 ? 40 : rows > 8 ? 44 : rows > 7 ? 50 : rows > 6 ? 54 : 60;
+        const int row_h = step >= 50 ? 52 : step - 4;
         int tx = 0, ty = 0;
         if (tapped(&tx, &ty))
             for (int i = 0; i < rows; i++) {
                 const int ry = 140 + i * step;
-                if (ty < ry || ty >= ry + 52 || tx < 48 || tx >= W - 48) continue;
+                if (ty < ry || ty >= ry + row_h || tx < 48 || tx >= W - 48) continue;
                 if (i == at) b |= HidNpadButton_A;  // (the row there already: what A does)
                 else at = i;
                 if (list[i] == ROW_START) b |= HidNpadButton_A;  // (the button: at once)
@@ -637,6 +640,8 @@ static int settings_screen(Game *g, int starting, const char *reason) {
             g->cfg.ngc = !g->cfg.ngc;
         } else if (cur == ROW_STANDIN && (left || right)) {
             g->cfg.standin = !g->cfg.standin;
+        } else if (cur == ROW_SDSAVES && (left || right)) {
+            g->cfg.sdsaves = !g->cfg.sdsaves;
         } else if (cur == ROW_WHOLE && (left || right)) {
             g->cfg.whole = !g->cfg.whole;
         } else if (cur == ROW_ASK && (left || right)) {
@@ -661,10 +666,10 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         if (is_itself)  // (the same game is installed, and it is the one taken: said, with what is recommended for its saves)
             text(48, 112, "The same game is installed: it runs in place of itself. Recommended: the console's saves.", 2, C_OK, 0);
         else text(48, 112, kind_rule(g->kind), 2, C_DIM, 0);
-        const char *labels[10] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
+        const char *labels[11] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
                                   "May run in place of itself", "Whole RomFS", "Name filter stand-in (advanced)",
-                                  "Service stand-ins (advanced)", "Mods", "Don't show this again", ""};
-        char values[10][128];
+                                  "Service stand-ins (advanced)", "Saves on the card (advanced)", "Mods", "Don't show this again", ""};
+        char values[11][128];
         snprintf(values[ROW_MODE], sizeof values[0], "< %s >", mode_short[g->cfg.mode]);
         if (g->cfg.title)  // (said when it can't start now: its card out, or not downloaded; and its kind, 32 or 64-bit read)
             snprintf(values[ROW_TITLE], sizeof values[0], "%.40s (%s)%s", title_name(g->cfg.title), kind_of_title(g->cfg.title),
@@ -678,6 +683,7 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         snprintf(values[ROW_WHOLE], sizeof values[0], "< %s >", g->cfg.whole ? "Yes" : "No");
         snprintf(values[ROW_NGC], sizeof values[0], "< %s >", g->cfg.ngc ? "Yes" : "No");
         snprintf(values[ROW_STANDIN], sizeof values[0], "< %s >", g->cfg.standin ? "Yes" : "No");
+        snprintf(values[ROW_SDSAVES], sizeof values[0], "< %s >", g->cfg.sdsaves ? "Yes" : "No");
         int clashes = 0;
         for (int k = 0; k < mod_n; k++) clashes |= mod_list[k].on && mod_list[k].shares;
         if (mod_n) snprintf(values[ROW_MODS], sizeof values[0], "%d of %d on%s  (A: the list)", mods_on_count(), mod_n,
@@ -696,20 +702,25 @@ static int settings_screen(Game *g, int starting, const char *reason) {
                 continue;
             }
             const int dim = k == ROW_TITLE && g->cfg.mode != MODE_TITLE;
-            round_box(48, y, W - 96, 52, 12, i == at ? C_CARD_HI : C_CARD);
-            if (i == at) fill(48, y + 9, 6, 34, C_ACCENT);
+            round_box(48, y, W - 96, row_h, 12, i == at ? C_CARD_HI : C_CARD);
+            if (i == at) fill(48, y + 9, 6, row_h - 18, C_ACCENT);
+            const int ty0 = y + (row_h - 18) / 2;  // (a row's one line of text, in its middle)
             if (k == ROW_ASK) {
-                text(72, y + 7, labels[k], 2, C_TEXT, 0);
-                text(72, y + 29, "If checked, it starts at once next time. Hold B while opening it to see this again.", 2, C_DIM, 0);
-                const int bx = W - 72 - 30, by = y + 11;
+                if (row_h >= 52) {
+                    text(72, y + 7, labels[k], 2, C_TEXT, 0);
+                    text(72, y + 29, "If checked, it starts at once next time. Hold B while opening it to see this again.", 2, C_DIM, 0);
+                } else {
+                    text(72, ty0, labels[k], 2, C_TEXT, 0);  // (a lower row: its second line is in the help below)
+                }
+                const int bx = W - 72 - 30, by = y + (row_h - 30) / 2;
                 round_box(bx, by, 30, 30, 6, g->cfg.ask ? C_LINE : C_ACCENT);
                 if (g->cfg.ask) round_box(bx + 3, by + 3, 24, 24, 4, i == at ? C_CARD_HI : C_CARD);
                 else text(bx + 9, by + 6, "v", 2, C_BG, 0);
                 continue;
             }
-            text(72, y + 17, labels[k], 2, dim ? C_DIM : C_TEXT, 0);
+            text(72, ty0, labels[k], 2, dim ? C_DIM : C_TEXT, 0);
             const int vx = W - 72 - text_w(values[k], 2);
-            text(vx > 460 ? vx : 460, y + 17, values[k], 2, dim ? C_DIM : C_ACCENT, 62);
+            text(vx > 460 ? vx : 460, ty0, values[k], 2, dim ? C_DIM : C_ACCENT, 62);
         }
         // what the highlighted row means (or, once Start was pressed with a file missing, which one)
         round_box(48, y + 4, W - 96, H - 60 - (y + 4) - 12, 12, blocked ? C_WARN_BG : C_BAR);
@@ -741,6 +752,12 @@ static int settings_screen(Game *g, int starting, const char *reason) {
                      "entered) runs with a copy of its sdk whose filter needs no service and lets every name through. In place of a "
                      "title that doesn't allow that filter, the game would else close with an error. Only games whose code opens it "
                      "have the copy. No: the console's own filter.");
+        else if (cur == ROW_SDSAVES)
+            snprintf(help, sizeof help, "Yes (the default): the game reads and writes its saves straight in its slot on the card "
+                     "(/nx2/%s/save-lfs...), and the title's own saves on the console are never touched or swapped. It is done by "
+                     "the service stand-in module (so that is to be Yes too) and takes kaiHEN 20261201 or later; not for a 32-bit "
+                     "game. No: the slot's saves are swapped with the title's while the game runs, as before. The saves are the "
+                     "same either way: switch whenever a game has trouble saving.", g->folder);
         else if (cur == ROW_STANDIN)
             snprintf(help, sizeof help, "Yes (the default): a service the title doesn't allow the game (it runs with that title's "
                      "permissions) is answered with nothing instead of refused, which would close the game: what the game does with it "

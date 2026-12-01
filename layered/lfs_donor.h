@@ -33,12 +33,14 @@ typedef struct {
     int mode, self, slot, ask, selfsave, whole, ngc;  // (ngc: the name filter's stand-in, an advanced option of Donor options)
     int standin;
     int paths;  // (with the nx2 fork's HEN, the files named by nx2.ini instead of moved in; donor.cfg's paths=0 moves them)
+    int sdsaves;  // (the game's saves served straight from its slot on the card by the stand-in module, the title's own not
+                  // touched; No: swapped with the title's as before. Donor options, Yes by default)
     u64 title;
 } DonorCfg;
 
 static void cfg_read(const char *game, DonorCfg *c) {
     c->mode = MODE_AUTO, c->self = 1, c->title = 0, c->slot = 1, c->ask = 1, c->selfsave = 0, c->whole = 1, c->ngc = 1;
-    c->standin = 1, c->paths = 1;
+    c->standin = 1, c->paths = 1, c->sdsaves = 1;
     char p[256], line[128];
     snprintf(p, sizeof p, "sdmc:/nx2/%s/donor.cfg", game);
     FILE *f = fopen(p, "r");
@@ -59,6 +61,7 @@ static void cfg_read(const char *game, DonorCfg *c) {
         else if (!strcmp(line, "ngc")) c->ngc = atoi(v) != 0;
         else if (!strcmp(line, "standin")) c->standin = atoi(v) != 0;
         else if (!strcmp(line, "paths")) c->paths = atoi(v) != 0;
+        else if (!strcmp(line, "sdsaves")) c->sdsaves = atoi(v) != 0;
     }
     fclose(f);
     if (c->mode == MODE_TITLE && !c->title) c->mode = MODE_AUTO;
@@ -71,8 +74,8 @@ static int cfg_write(const char *game, const DonorCfg *c) {
     snprintf(p, sizeof p, "sdmc:/nx2/%s/donor.cfg", game);
     FILE *f = fopen(p, "w");
     if (!f) return -1;
-    fprintf(f, "mode=%s\nself=%d\nslot=%d\nask=%d\nselfsave=%d\nwhole=%d\nngc=%d\nstandin=%d\npaths=%d\n", modes[c->mode], c->self, c->slot,
-            c->ask, c->selfsave, c->whole, c->ngc, c->standin, c->paths);
+    fprintf(f, "mode=%s\nself=%d\nslot=%d\nask=%d\nselfsave=%d\nwhole=%d\nngc=%d\nstandin=%d\npaths=%d\nsdsaves=%d\n", modes[c->mode], c->self, c->slot,
+            c->ask, c->selfsave, c->whole, c->ngc, c->standin, c->paths, c->sdsaves);
     if (c->title) fprintf(f, "title=%016llx\n", (unsigned long long)c->title);
     return fclose(f) ? -1 : 0;
 }
