@@ -79,8 +79,8 @@ homebrew menu:
 
 - **Donor options**: for each game, the title it runs in place of (*Automatic*, *the title it is opened over*, *at random*, or *one
   title* chosen from those of the right kind), its **save slot** (1 to 9), whether it may run in place of its own installed copy,
-  **Whole RomFS**, whether its program shows its settings before it starts, and, as an advanced option, the **name filter
-  stand-in** (below).
+  **Whole RomFS**, its **mods** (below), whether its program shows its settings before it starts, and, as an advanced option,
+  the **name filter stand-in** (below).
 - **Put back and restore saves**: puts back a game left in a title's place, that title's own mods and its own saves, with
   progress on screen. It can also put a title's saves back the way they were before any game ran in its place (after copying
   what it has now to `.donor-saves/<title>/before-restore/`; it asks first).
@@ -88,7 +88,9 @@ homebrew menu:
 On the console, open the game's program from the homebrew menu (folder **nx2-layered**). Its settings show first: the title it
 runs in place of, the save slot, and **"Don't show this again"** (then it starts at once; hold **B** while opening it to see them
 again). **+** (or the Start button) starts it. If anything keeps it from starting (a file missing, no title of the right kind, a
-title whose save is smaller than the game's asks for), the settings show again with the reason, whatever was checked.
+title whose save is smaller than the game's asks for), the settings show again with the reason, whatever was checked. The rows
+take taps too, where the system lets the program have the touch screen. While it puts things back and in place, a screen says
+which step it is on and how many files it has moved so far.
 
 If the title it runs in place of is on a game card that isn't in, everything is set up and a full screen asks for the card:
 insert it, close the title from HOME, and open that game.
@@ -99,7 +101,13 @@ insert it, close the title from HOME, and open that game.
   title's own, which a game of more than about 10,000 files needs to start with its own files (stock kaiHEN lays a `romfs.bin`
   over the title's one file at a time, and runs a game of many files without them). This takes a **modified kaiHEN** (a fork);
   with stock kaiHEN the setting makes no difference either way.
-- **Mods**: loose files in `/nx2/<name>/romfs/` go in with the game, over its files (as any LayeredFS mod).
+- **Mods**: each mod is a folder of `/nx2/<name>/mods/`: `romfs/` holds files laid over the game's own (the same paths as in
+  the game; new files can be added too), `exefs/` code files in place of the game's (`main` and the like), and `about.txt`, if
+  there, says what it is. The **Mods** row of the settings (and of Donor options) opens the list: each mod with its files, and
+  A (or a tap) turns it on or off, saved at once. Those on are moved into the title's place when the game starts (renamed on the
+  card: nothing is copied) and back into their folders when it is put back; `/nx2/<name>/mods-in.txt` records every move. Two
+  mods with the same file can both be on: the list says which share files, and the one lower in it (by name) is used.
+- **Loose files** in `/nx2/<name>/romfs/` go in with the game too, over its files, as before.
 - **An update kept apart**: `install <name> --layer <update.romfs>` puts a second RomFS image beside the game's
   (`romfs.layer.bin`), laid over it with Whole RomFS (the modified kaiHEN only). Usually there is no need: with `--update`,
   `make` builds the update into the game's files.
@@ -142,6 +150,11 @@ insert it, close the title from HOME, and open that game.
   match the version on the card. Allowed by default; Donor options can turn it off.
 - **Add-on content (DLC)** isn't given to a game run this way, unless the title it runs in place of has it installed.
 - That the console starts the chosen title by itself hasn't been tried on every setup: if it doesn't, open that title from HOME.
+- **kaiHEN 20261130.1 and later** (as civ-autoloader 1.4 installs) opens the homebrew menu over a Switch game through that
+  game's own LayeredFS folder, and holds that folder while it runs. A game in place of that same title then can't be moved out:
+  opened again, the same game starts as it is; another game, title or save slot asks for the homebrew menu over another title
+  first. Put back checks that the game really left the title's place, and keeps the state and the saves as they are when it
+  didn't. Native Switch 2 titles aren't affected.
 
 ## If something goes wrong
 
@@ -152,6 +165,7 @@ insert it, close the title from HOME, and open that game.
 | `/nx2/restore-log.txt` | What Put back and restore saves did |
 | `/kaihen/layeredfs/status.txt` | Written by kaiHEN when a game starts: the folder the last game's code and files were read from |
 | `/nx2/.npdm/<title>.npdm` | A copy of each title's description, as it was read (its kind, memory and services come from it) |
+| `/nx2/<name>/mods-in.txt` | While the game is in a title's place: each of its mods' files that was moved in, and from where |
 
 Send them with a report. A game's files kept by nx2-relink (`/nx2-relink/<name>/`) are offered to be moved to `/nx2/` the first
 time its program (or Donor options) is opened.

@@ -259,6 +259,10 @@ static int put_orphan(const Item *i) {
     int bad = 0;
     snprintf(from, sizeof from, "%s/exefs", at), snprintf(to, sizeof to, "%s/%s/exefs", i->root, i->game);
     snprintf(to, sizeof to, "%s/%s", i->root, i->game);
+    if (mods_out(to, at) < 0) {  // (the mods' files, back in their mods first; lfs_core.h)
+        say("  the mods' files couldn't all be moved back to their mods: nothing more is put back now\n");
+        return -1;
+    }
     stand_in_out(from, to);  // (the launcher's additions to the game's code, out first)
     snprintf(to, sizeof to, "%s/%s/exefs", i->root, i->game);
     if (is_dir(from) && !exists(to) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;

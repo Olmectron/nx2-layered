@@ -22,10 +22,12 @@ static u64 pressed(void) {
     padUpdate(&pad);
     return padGetButtonsDown(&pad);
 }
+static void touch_start(void);
 static void pad_start(void) {
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&pad);
     padUpdate(&pad);  // (what is held as the program starts isn't taken as pressed)
+    touch_start();
 }
 
 static char title_names[512][96];
@@ -343,18 +345,234 @@ static int ask_yes(char mark_, const char *title, const char *body, const char *
     }
 }
 
+// ---- The touch screen, where the system lets this program have it (libnx's own call ends a program it is refused to; this
+// asks the same of hid and only notes the answer, as nx2-flow does). A tap: a touch where there was none the frame before. ----
+static int touch_ok, touch_was;
+static void touch_start(void) {
+    const u64 aruid = appletGetAppletResourceUserId();
+    touch_ok = R_SUCCEEDED(serviceDispatchIn(hidGetServiceSession(), 11, aruid, .in_send_pid = true));  // (ActivateTouchScreen)
+}
+static int tapped(int *x, int *y) {
+    if (!touch_ok) return 0;
+    HidTouchScreenState st = {0};
+    const int now = hidGetTouchScreenStates(&st, 1) && st.count > 0;
+    const int tap = now && !touch_was;
+    touch_was = now;
+    if (tap) *x = (int)st.touches[0].x, *y = (int)st.touches[0].y;
+    return tap;
+}
+
+// ---- A game's mods, as its settings show them ----
+#define MODS_MOST 48
+typedef struct {
+    char name[64], about[160];
+    int on, files, code;
+    int shares;          // (files the same as another mod's that is turned on: one of the two is used)
+    char with[120];      // (which ones)
+} ModInfo;
+static ModInfo mod_list[MODS_MOST];
+static int mod_n;
+static u64 *mod_hashes;
+static u8 *mod_owner;
+static int mod_hash_n, mod_hash_cap;
+static int mod_cur;  // (the mod being listed)
+static u64 path_hash(const char *s) {
+    u64 h = 1469598103934665603ull;
+    for (; *s; s++) h = (h ^ (u8)*s) * 1099511628211ull;
+    return h;
+}
+static void mod_count_file(const char *rel, void *ctx) {
+    (void)ctx;
+    const int romfs = !strncmp(rel, "romfs/", 6), exefs = !strncmp(rel, "exefs/", 6) && !strchr(rel + 6, '/');
+    if (!romfs && !exefs) return;
+    mod_list[mod_cur].files++;
+    if (exefs) mod_list[mod_cur].code = 1;
+    if (mod_hash_n == mod_hash_cap) {
+        const int cap = mod_hash_cap ? mod_hash_cap * 2 : 1024;
+        u64 *h = realloc(mod_hashes, sizeof *h * cap);
+        u8 *o = h ? realloc(mod_owner, cap) : NULL;
+        if (!h || !o) return;
+        mod_hashes = h, mod_owner = o, mod_hash_cap = cap;
+    }
+    mod_hashes[mod_hash_n] = path_hash(rel), mod_owner[mod_hash_n] = (u8)mod_cur, mod_hash_n++;
+}
+// (which mods turned on have files the same as each other's: said on each)
+static void mods_clashes(void) {
+    static u16 pair[MODS_MOST][MODS_MOST];
+    memset(pair, 0, sizeof pair);
+    for (int a = 0; a < mod_hash_n; a++)
+        for (int b = a + 1; b < mod_hash_n; b++)  // (a few thousand files at most: plain enough)
+            if (mod_hashes[a] == mod_hashes[b] && mod_owner[a] != mod_owner[b] && pair[mod_owner[a]][mod_owner[b]] < 65535)
+                pair[mod_owner[a]][mod_owner[b]]++, pair[mod_owner[b]][mod_owner[a]]++;
+    for (int i = 0; i < mod_n; i++) {
+        mod_list[i].shares = 0, mod_list[i].with[0] = 0;
+        for (int j = 0; j < mod_n; j++) {
+            if (j == i || !pair[i][j] || !mod_list[j].on) continue;
+            mod_list[i].shares += pair[i][j];
+            const size_t l = strlen(mod_list[i].with);
+            snprintf(mod_list[i].with + l, sizeof mod_list[i].with - l, "%s%s", l ? ", " : "", mod_list[j].name);
+        }
+    }
+}
+// The folders of /nx2/<game>/mods, by name, with which are on (mods.cfg), their files and their clashes
+static void mods_read(const char *game) {
+    char home[200], dir[300];
+    snprintf(home, sizeof home, ROOT "/%s", game), snprintf(dir, sizeof dir, "%s/mods", home);
+    mod_n = 0, mod_hash_n = 0;
+    DIR *d = opendir(dir);
+    if (d) {
+        struct dirent *e;
+        char full[600];
+        while ((e = readdir(d)) && mod_n < MODS_MOST) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..") || strlen(e->d_name) >= 64) continue;
+            snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+            if (!is_dir(full)) continue;
+            memset(&mod_list[mod_n], 0, sizeof mod_list[0]);
+            snprintf(mod_list[mod_n].name, sizeof mod_list[0].name, "%s", e->d_name);
+            mod_n++;
+        }
+        closedir(d);
+    }
+    for (int a = 0; a < mod_n; a++)  // (by name, as they go in)
+        for (int b = a + 1; b < mod_n; b++)
+            if (strcasecmp(mod_list[a].name, mod_list[b].name) > 0) {
+                ModInfo t = mod_list[a];
+                mod_list[a] = mod_list[b], mod_list[b] = t;
+            }
+    static char on[64][64];
+    const int n_on = mods_on_list(home, on, 64);
+    for (int k = 0; k < mod_n; k++) {
+        for (int j = 0; j < n_on; j++)
+            if (!strcmp(on[j], mod_list[k].name)) mod_list[k].on = 1;
+        char mdir[400], about[400];
+        snprintf(mdir, sizeof mdir, "%s/%s", dir, mod_list[k].name);
+        mod_cur = k;
+        walk_files(mdir, "", 0, mod_count_file, NULL);
+        snprintf(about, sizeof about, "%s/about.txt", mdir);
+        FILE *f = fopen(about, "r");
+        if (f) {
+            if (fgets(mod_list[k].about, sizeof mod_list[0].about, f)) mod_list[k].about[strcspn(mod_list[k].about, "\r\n")] = 0;
+            fclose(f);
+        }
+    }
+    mods_clashes();
+}
+static int mods_write(const char *game) {
+    char path[300];
+    snprintf(path, sizeof path, ROOT "/%s/mods.cfg", game);
+    FILE *f = fopen(path, "w");
+    if (!f) return -1;
+    for (int k = 0; k < mod_n; k++)
+        if (mod_list[k].on) fprintf(f, "%s\n", mod_list[k].name);
+    return fclose(f) ? -1 : 0;
+}
+static int mods_on_count(void) {
+    int n = 0;
+    for (int k = 0; k < mod_n; k++) n += mod_list[k].on;
+    return n;
+}
+
+// The list of a game's mods: A (or a tap on one) turns it on or off, at once saved; B (or the Back button) goes back.
+static void mods_screen(Game *g) {
+    mods_read(g->folder);
+    int at = 0, top = 0;
+    const char *saved = NULL;
+    u64 saved_at = 0;
+    const int rows_shown = 6, row_h = 58, list_y = 150;
+    for (;;) {
+        if (!appletMainLoop()) return;
+        u64 b = pressed();
+        int tx = 0, ty = 0;
+        if (tapped(&tx, &ty)) {
+            if (tx >= W - 48 - 180 && ty >= 40 && ty < 100) b |= HidNpadButton_B;  // (the Back button)
+            for (int i = 0; i < rows_shown && top + i < mod_n; i++) {
+                const int y = list_y + i * row_h;
+                if (ty >= y && ty < y + row_h - 6 && tx >= 48 && tx < W - 48) at = top + i, b |= HidNpadButton_A;
+            }
+        }
+        if (b & (HidNpadButton_B | HidNpadButton_Plus)) return;
+        if (mod_n) {
+            if (b & HidNpadButton_AnyUp) at = (at + mod_n - 1) % mod_n;
+            if (b & HidNpadButton_AnyDown) at = (at + 1) % mod_n;
+            if (b & HidNpadButton_A) {
+                mod_list[at].on = !mod_list[at].on;
+                mods_clashes();
+                saved = mods_write(g->folder) ? "NOT saved: the card can't be written" : "Saved";
+                saved_at = now_ms();
+            }
+        }
+        if (at < top) top = at;
+        if (at >= top + rows_shown) top = at - rows_shown + 1;
+        char sub[200];
+        snprintf(sub, sizeof sub, "%s  -  /nx2/%s/mods", g->name, g->folder);
+        header('g', "Mods", sub, NULL);
+        round_box(W - 48 - 180, 44, 180, 52, 12, C_CARD_HI);  // (Back, for a tap)
+        text_mid(W - 48 - 90, 58, "Back", 2, C_TEXT);
+        text(48, 112, mod_n ? "Turned on, they go in with the game when it starts. The same file in two: the one lower down is used."
+                            : "No mods: put each in its own folder of /nx2/<game>/mods/ (romfs/ for files, exefs/ for code).",
+             2, C_DIM, 0);
+        for (int i = 0; i < rows_shown && top + i < mod_n; i++) {
+            const ModInfo *m = &mod_list[top + i];
+            const int y = list_y + i * row_h;
+            round_box(48, y, W - 96, row_h - 6, 12, top + i == at ? C_CARD_HI : C_CARD);
+            if (top + i == at) fill(48, y + 9, 6, row_h - 24, C_ACCENT);
+            const int bx = 70, by = y + 11;  // (its box: ticked when on)
+            round_box(bx, by, 30, 30, 6, m->on ? C_ACCENT : C_LINE);
+            if (m->on) text(bx + 9, by + 6, "v", 2, C_BG, 0);
+            else round_box(bx + 3, by + 3, 24, 24, 4, top + i == at ? C_CARD_HI : C_CARD);
+            text(120, y + 8, m->name, 2, C_TEXT, 46);
+            char what[200];
+            snprintf(what, sizeof what, "%d file(s)%s", m->files, m->code ? ", with code (exefs)" : "");
+            text(120, y + 30, what, 2, C_DIM, 46);
+            if (m->on && m->shares)
+                text(W - 72 - text_w("Same files as another mod on", 2), y + 19, "Same files as another mod on", 2, C_WARN, 0);
+            else
+                text(W - 72 - text_w(m->on ? "On" : "Off", 2), y + 19, m->on ? "On" : "Off", 2, m->on ? C_OK : C_DIM, 0);
+        }
+        if (mod_n > rows_shown) {  // (more than fit: where in the list this is)
+            char more[60];
+            snprintf(more, sizeof more, "%d-%d of %d", top + 1, top + rows_shown < mod_n ? top + rows_shown : mod_n, mod_n);
+            text(W - 48 - text_w(more, 2), list_y + rows_shown * row_h, more, 2, C_DIM, 0);
+        }
+        const int hy = list_y + rows_shown * row_h + 30;
+        const ModInfo *m = mod_n ? &mod_list[at] : NULL;
+        const int clash = m && m->on && m->shares;
+        round_box(48, hy, W - 96, H - 60 - hy - 12, 12, clash ? C_WARN_BG : C_BAR);
+        static char help[700];
+        if (!m)
+            snprintf(help, sizeof help, "Each mod is a folder of /nx2/%s/mods/: romfs/ holds files laid over the game's own (the same "
+                     "paths as in the game), exefs/ code files in place of the game's (main and the like). about.txt, if there, says "
+                     "what it is.", g->folder);
+        else if (clash)
+            snprintf(help, sizeof help, "%s has %d file(s) the same as %s, also on. Both can be on: of each such file, the one of the "
+                     "mod lower in this list is used.%s%s", m->name, m->shares, m->with, m->about[0] ? "  " : "", m->about);
+        else if (m->about[0]) snprintf(help, sizeof help, "%s", m->about);
+        else snprintf(help, sizeof help, "%s: %d file(s)%s. A turns it %s.", m->name, m->files, m->code ? ", code among them" : "",
+                      m->on ? "off" : "on");
+        text_wrap(72, hy + 16, help, 2, clash ? C_WARN : C_TEXT, 92, 28);
+        char f[120];
+        snprintf(f, sizeof f, "A  Turn on/off      B  Back      Up/Down  Move%s", touch_ok ? "      (or tap)" : "");
+        footer(f);
+        if (saved && now_ms() - saved_at < 2500) text(W - 48 - text_w(saved, 2), H - 40, saved, 2, saved[0] == 'S' ? C_OK : C_BAD, 0);
+        present();
+    }
+}
+
 // The screen. starting: a direct program's, before it starts the game (+, or A on Start, start it; B leaves); else Donor
-// options' (B goes back). Returns 1 if the game is to be started.
-enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_NGC, ROW_ASK, ROW_START };
+// options' (B goes back). Returns 1 if the game is to be started. A tap on a row moves to it; a tap on the row there already
+// does what A does.
+enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_NGC, ROW_MODS, ROW_ASK, ROW_START };
 static int settings_screen(Game *g, int starting, const char *reason) {
     // (the rows shown, in order. The screen before a start leaves out whether the game may run in place of itself: Donor options
     // sets it, Yes by default; it has the Start button instead)
-    int list[7], rows = 0;
+    int list[9], rows = 0;
     list[rows++] = ROW_MODE, list[rows++] = ROW_TITLE, list[rows++] = ROW_SLOT;
     if (!starting) list[rows++] = ROW_SELF;
     list[rows++] = ROW_WHOLE;
     if (!starting) list[rows++] = ROW_NGC;  // (advanced: Donor options only)
+    list[rows++] = ROW_MODS;
     list[rows++] = ROW_ASK;
+    mods_read(g->folder);
     if (starting) list[rows++] = ROW_START;
     int at = starting ? rows - 1 : 0;  // (an index in list)
     const char *saved = NULL;
@@ -365,7 +583,17 @@ static int settings_screen(Game *g, int starting, const char *reason) {
     int blocked = reason != NULL;  // (why it didn't start, or Start pressed with a file missing: said in the box, in yellow)
     for (;;) {
         if (!appletMainLoop()) return 0;
-        const u64 b = pressed();
+        u64 b = pressed();
+        const int step = rows > 7 ? 50 : rows > 6 ? 54 : 60;  // (as drawn below)
+        int tx = 0, ty = 0;
+        if (tapped(&tx, &ty))
+            for (int i = 0; i < rows; i++) {
+                const int ry = 140 + i * step;
+                if (ty < ry || ty >= ry + 52 || tx < 48 || tx >= W - 48) continue;
+                if (i == at) b |= HidNpadButton_A;  // (the row there already: what A does)
+                else at = i;
+                if (list[i] == ROW_START) b |= HidNpadButton_A;  // (the button: at once)
+            }
         if (b & (starting ? HidNpadButton_B : (HidNpadButton_B | HidNpadButton_Plus))) return 0;
         if (b & HidNpadButton_AnyUp) at = (at + rows - 1) % rows;
         if (b & HidNpadButton_AnyDown) at = (at + 1) % rows;
@@ -409,6 +637,9 @@ static int settings_screen(Game *g, int starting, const char *reason) {
             g->cfg.whole = !g->cfg.whole;
         } else if (cur == ROW_ASK && (left || right)) {
             g->cfg.ask = !g->cfg.ask;
+        } else if (cur == ROW_MODS && (b & (HidNpadButton_A | HidNpadButton_AnyRight))) {
+            mods_screen(g);
+            mods_read(g->folder);
         }
         if (memcmp(&was, &g->cfg, sizeof was)) {
             saved = cfg_write(g->folder, &g->cfg) ? "NOT saved: the card can't be written" : "Saved";
@@ -426,10 +657,10 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         if (is_itself)  // (the same game is installed, and it is the one taken: said, with what is recommended for its saves)
             text(48, 112, "The same game is installed: it runs in place of itself. Recommended: the console's saves.", 2, C_OK, 0);
         else text(48, 112, kind_rule(g->kind), 2, C_DIM, 0);
-        const char *labels[8] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
-                                 "May run in place of itself", "Whole RomFS", "Name filter stand-in (advanced)",
+        const char *labels[9] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
+                                 "May run in place of itself", "Whole RomFS", "Name filter stand-in (advanced)", "Mods",
                                  "Don't show this again", ""};
-        char values[8][128];
+        char values[9][128];
         snprintf(values[ROW_MODE], sizeof values[0], "< %s >", mode_short[g->cfg.mode]);
         if (g->cfg.title)  // (said when it can't start now: its card out, or not downloaded; and its kind, 32 or 64-bit read)
             snprintf(values[ROW_TITLE], sizeof values[0], "%.40s (%s)%s", title_name(g->cfg.title), kind_of_title(g->cfg.title),
@@ -442,9 +673,13 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         snprintf(values[ROW_SELF], sizeof values[0], "< %s >", g->cfg.self ? "Yes" : "No");
         snprintf(values[ROW_WHOLE], sizeof values[0], "< %s >", g->cfg.whole ? "Yes" : "No");
         snprintf(values[ROW_NGC], sizeof values[0], "< %s >", g->cfg.ngc ? "Yes" : "No");
+        int clashes = 0;
+        for (int k = 0; k < mod_n; k++) clashes |= mod_list[k].on && mod_list[k].shares;
+        if (mod_n) snprintf(values[ROW_MODS], sizeof values[0], "%d of %d on%s  (A: the list)", mods_on_count(), mod_n,
+                            clashes ? ", some share files" : "");
+        else snprintf(values[ROW_MODS], sizeof values[0], "None  (A: how to add them)");
         values[ROW_ASK][0] = values[ROW_START][0] = 0;
         int y = 140;
-        const int step = rows > 6 ? 54 : 60;
         for (int i = 0; i < rows; i++, y += step) {
             const int k = list[i];
             if (k == ROW_START) {  // (the button: the accent's colour, its frame brighter when it has the focus)
@@ -505,6 +740,10 @@ static int settings_screen(Game *g, int starting, const char *reason) {
             snprintf(help, sizeof help, "Yes (the default): the game's files are served as its whole RomFS, in place of the title's own, "
                      "which a game of many files needs to start with its own files. This takes a modified kaiHEN (a fork); without it, "
                      "this makes no difference either way. No: the game's files are laid over the title's one by one, as kaiHEN does.");
+        else if (cur == ROW_MODS)
+            snprintf(help, sizeof help, "The game's mods, each a folder of /nx2/%s/mods/ (romfs/ for files over the game's own, exefs/ "
+                     "for code). A shows the list, to turn each on or off. Those on go in with the game when it starts, and back to "
+                     "their folders when it is put back.", g->folder);
         else if (cur == ROW_ASK)
             snprintf(help, sizeof help, "Checked: opening this game's program starts the game at once, with these settings. To see "
                      "this screen again, hold B while opening it; Donor options can uncheck it too.");

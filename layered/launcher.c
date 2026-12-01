@@ -169,7 +169,61 @@ static int bits_asked(const char *dname) {
     }
 }
 
+// ---- What it is doing, on screen while it works (before the settings, and after them until the title is started), in the
+// style of the settings: the steps, the one at work turning, its last log line and how many files so far. Without it the screen
+// stayed black for some seconds (the mods' files, the saves, the titles read). Drawn from the log's lines and the files moved
+// or copied (lfs_said, lfs_copied: lfs_core.h), at most 30 times a second. ----
+static const char *const prog_steps[] = {"Putting back what the last start moved", "Reading the console's titles and saves",
+                                         "Putting the game in place, with its mods", "Its saves into the title's"};
+#define PROG_N 4
+static int prog_on, prog_st[PROG_N], prog_files;
+static char prog_line[200];
+static u64 prog_last;
+static void prog_draw(int force) {
+    if (!prog_on) return;
+    const u64 t = now_ms();
+    if (!force && t - prog_last < 33) return;
+    prog_last = t;
+    appletMainLoop();  // (the system's messages answered; the work goes on either way)
+    if (!screen_open()) return;
+    header('p', LFS_DISPLAY, "Getting it ready: a few seconds", NULL);
+    int y = 140;
+    for (int k = 0; k < PROG_N; k++, y += 64) {
+        round_box(48, y, W - 96, 52, 12, prog_st[k] == 1 ? C_CARD_HI : C_CARD);
+        if (prog_st[k] == 1) fill(48, y + 9, 6, 34, C_ACCENT);
+        mark(70, y + 12, prog_st[k]);
+        text(118, y + 17, prog_steps[k], 2, prog_st[k] ? C_TEXT : C_DIM, 0);
+    }
+    round_box(48, y + 4, W - 96, H - 60 - (y + 4) - 12, 12, C_BAR);
+    if (prog_files) {
+        char n[80];
+        snprintf(n, sizeof n, "%d file(s) so far", prog_files);
+        text(72, y + 22, n, 2, C_ACCENT, 0);
+    }
+    text_wrap(72, y + (prog_files ? 56 : 22), prog_line, 2, C_DIM, 92, 28);
+    footer("Working: the game starts by itself when this is done");
+    present();
+}
+static void prog_said(const char *line) {
+    snprintf(prog_line, sizeof prog_line, "%s", line);
+    prog_line[strcspn(prog_line, "\n")] = 0;
+    prog_draw(0);
+}
+static void prog_file(const char *path) {
+    (void)path;
+    prog_files++;
+    prog_draw(0);
+}
+static void prog_step(int k) {  // (step k at work, the ones before it done)
+    prog_on = 1;
+    for (int j = 0; j < k; j++)
+        if (prog_st[j] != 3) prog_st[j] = 2;
+    prog_st[k] = 1, prog_files = 0;
+    prog_draw(1);
+}
+
 static void message(char mark_, const char *title, const char *body, const char *body2) {
+    prog_on = 0;  // (the progress is over: this screen is the message's)
     say("on screen: %s\n", title);
     if (!px && !screen_open()) return;
     PadState pad;
@@ -480,6 +534,8 @@ static int move_in(u64 folder_id) {
             say("the name filter couldn't be put in: the console's is used\n");
         } else say("the name filter: the game's sdk with a filter that needs no service (Donor options: Name filter stand-in)\n");
     }
+    // (the mods turned on, from the game's folder of them: moved in over its files, and back at Put back; lfs_core.h)
+    mods_in(HOME, at);
     say("the game's code and files are in %s\n", at);
     return 0;
 }
@@ -491,12 +547,41 @@ int main(int argc, char **argv) {
     log_file = fopen(HOME "/layered-log.txt", "w");
     say("%s (%016llx), %s, by kaiHEN's LayeredFS\n", LFS_NAME, (unsigned long long)LFS_TITLE, kind_name(LFS_KIND));
     pad_start();
-    const int b_held = (padGetButtons(&pad) & HidNpadButton_B) != 0;  // (B held as it opens: the settings, even if not asked for)
+    const int b_held = (padGetButtons(&pad) & HidNpadButton_B) != 0;
+    lfs_said = prog_said, lfs_copied = prog_file;  // (the progress on screen, from here until the settings)
+    prog_step(0);  // (B held as it opens: the settings, even if not asked for)
     FILE *me = fopen(HOME "/direct.txt", "w");  // (which game this folder's direct program is, for Donor options)
     if (me) fprintf(me, "%016llx %d %s\nsave %llu %llu\naspace %d\nsrs %u\n", (unsigned long long)LFS_TITLE, LFS_KIND, LFS_DISPLAY, LFS_SAVE, LFS_JOURNAL, LFS_ASPACE, LFS_SRS),
                 fclose(me);
-    if (put_back() < 0) {
+    // (the same game already in the place of the title the homebrew menu runs over: kaiHEN 20261130.1 and later holds that title's
+    // folder while it runs, so nothing in it can be moved out. It is started as it is, with the saves already swapped in; a
+    // different title or slot asks for the homebrew menu over another title)
+    u64 running = 0;
+    svcGetInfo(&running, InfoType_ProgramId, CUR_PROCESS_HANDLE, 0);
+    char st_game[64] = {0};
+    u64 st_folder = 0;
+    int st_saves = 0, st_slot = 1;
+    // (put back first all the same, as any start does, so that changed settings and mods apply. Only when that can't be done, the
+    // title's files in use, is the game started as it is in place)
+    int in_place = state_read(STATE, st_game, sizeof st_game, &st_folder, &st_saves, &st_slot) && !strcmp(st_game, LFS_NAME) &&
+                   st_folder == folder_of(running);
+    if (in_place && put_back() == 0) in_place = 0;
+    else if (in_place)
+        say("already in place of %016llx, the title the homebrew menu runs over (slot %d), and its files can't be moved while it "
+            "runs: started as it is (the settings and mods of the earlier start)\n", (unsigned long long)st_folder, st_slot);
+    if (!in_place && put_back() < 0) {
         say("what an earlier start moved couldn't all be put back: nothing more is done\n");
+        char og[64] = {0};
+        u64 of = 0;
+        int os = 0, osl = 1;
+        if (state_read(STATE, og, sizeof og, &of, &os, &osl) && of == folder_of(running)) {
+            static char why[600];
+            snprintf(why, sizeof why, "%s is still in place of the title the homebrew menu was opened over (%016llx), and that "
+                     "title's files can't be moved while it runs. Close it (HOME, then X), open the homebrew menu over another "
+                     "title, and open this again.", og, (unsigned long long)of);
+            message('!', "Open the homebrew menu over another title", why, LOGNOTE);
+            goto end;
+        }
         message('!', "An earlier game is still in place", "What an earlier start moved couldn't all be put back, so nothing "
                 "more is done. Open Put back and restore saves (in the homebrew menu), then this again.", LOGNOTE);
         goto end;
@@ -531,6 +616,7 @@ int main(int argc, char **argv) {
     say("Donor options: %s%s; the game itself %s\n", (const char *[]){"automatic", "the title it is opened over", "at random", "one title"}[cfg.mode],
         cfg.mode == MODE_TITLE ? "" : "", cfg.self ? "may be its own donor" : "is never its own donor");
     if (cfg.mode == MODE_TITLE) say("  the title chosen: %016llx\n", (unsigned long long)cfg.title);
+    prog_step(1);
     if (R_FAILED(nsInitialize())) {
         say("the console's list of games (ns) can't be read: nothing done\n");
         message('!', "The console's list of games can't be read", "Nothing was done.", LOGNOTE);
@@ -568,6 +654,7 @@ int main(int argc, char **argv) {
     // The settings, before anything is moved: unless "don't show this again" was checked (then B held shows them). Whatever keeps
     // the game from starting (a file missing, no title to run it in place of, the title's save too small) shows them again, with
     // the reason, checked or not: they can be changed there and + tried again.
+    prog_st[1] = 2, prog_on = 0;  // (the settings, if shown, draw themselves; the progress takes up again after them)
     static Game g;
     snprintf(g.folder, sizeof g.folder, "%s", LFS_NAME);
     snprintf(g.name, sizeof g.name, "%s", LFS_DISPLAY);
@@ -596,7 +683,7 @@ int main(int argc, char **argv) {
         }
         reason[0] = 0;
         char miss[300];
-        if (game_missing(LFS_NAME, miss, sizeof miss)) {
+        if (!in_place && game_missing(LFS_NAME, miss, sizeof miss)) {  // (in place already: its files are in the title's place)
             say("not started: %s is missing\n", miss);
             snprintf(reason, sizeof reason, "Couldn't start: %s isn't on the card. Install the game again (nx2layered.py install), "
                      "or move its files there.", miss + 5);
@@ -679,6 +766,7 @@ int main(int argc, char **argv) {
         break;
     }
     screen_close();
+    prog_step(2);
     const u64 run = run_id(donor);
     const int card_out = !usable(donor);  // (its game card isn't in, or it isn't downloaded: it can't be started from here)
     nsExit();
@@ -696,6 +784,20 @@ int main(int argc, char **argv) {
     // its own, and used as they are unless the settings chose a slot (cfg.selfsave): then they are swapped as any donor's are,
     // the console's own copied aside first and put back after
     const int use_slot = is_self(donor) ? cfg.selfsave : cfg.slot;
+    if (in_place && (folder_of(run) != st_folder || use_slot != (st_saves ? st_slot : 0))) {
+        say("not started: in place of %016llx already (slot %d), and another title or slot was chosen\n", (unsigned long long)st_folder,
+            st_saves ? st_slot : 0);
+        static char why2[700];
+        snprintf(why2, sizeof why2, "%s is in place of the title the homebrew menu was opened over already (its slot %d), and that "
+                 "title's files can't be moved while it runs. To start it as it is, choose that title and slot. To change them: "
+                 "close this title (HOME, then X), open the homebrew menu over another title, and open this again.", LFS_DISPLAY,
+                 st_saves ? st_slot : 0);
+        message('!', "It is already in place", why2, LOGNOTE);
+        goto end;
+    }
+    if (in_place) {
+        say("in place already: nothing moved, the saves already swapped in\n");
+    } else {
     if (use_slot) back_up_saves(donor);
     if (move_in(run) < 0) {
         message('!', "The game couldn't be put in place", "Its code or files couldn't be moved (the game's files are to be one "
@@ -703,6 +805,7 @@ int main(int argc, char **argv) {
         goto end;
     }
     if (use_slot) {
+        prog_step(3);
         const int swapped = swap_in(donor, use_slot);
         FILE *st = fopen(STATE, "w");
         if (st) {
@@ -715,6 +818,7 @@ int main(int argc, char **argv) {
     } else {
         say("saves: the console's own (the game runs in place of itself; no slot chosen for that): nothing swapped\n");
     }
+    }  // (not in place already)
     char body[1200];
     if (card_out) {
         // (in this order: a card taken out or put in while the title under the homebrew menu runs closes it with an error)
@@ -734,6 +838,10 @@ int main(int argc, char **argv) {
         goto end;
     }
     // started: the title this was started over, again (its program restarted), or another
+    prog_st[2] = prog_st[3] = 2;
+    prog_draw(1);
+    prog_on = 0, lfs_said = NULL, lfs_copied = NULL;
+    screen_close();
     Result rc;
     if (folder_of(donor) == folder_of(host)) {
         rc = appletRestartProgram(NULL, 0);

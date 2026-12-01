@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <dirent.h>
@@ -46,6 +47,277 @@ static int is_dir(const char *p) {
     return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
 }
 static u64 folder_of(u64 id) { return id & ~0xFFFull; }
+// Whether a folder lists an entry of that name. Not stat: a file that kaiHEN 20261130.1 (civ-autoloader 1.4) holds open, in the
+// folder of the title the homebrew menu runs over, can't be stat'ed, and was taken as gone (2026-11-30: a Put back said "moved
+// back" and removed its state while the game's code and files stayed in the title's place)
+static int listed_in(const char *dir, const char *name) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    struct dirent *e;
+    int found = 0;
+    while (!found && (e = readdir(d))) found = !strcmp(e->d_name, name);
+    closedir(d);
+    return found;
+}
+// The state of a game in a title's place: its name, the title's folder in kaiHEN's, whether saves were swapped, and the slot;
+// 0 when there is none
+static int state_read(const char *state, char *game, size_t game_size, u64 *folder, int *saves, int *slot) {
+    FILE *f = fopen(state, "r");
+    if (!f) return 0;
+    char g[64] = {0};
+    unsigned long long fo = 0, donor = 0;
+    int kept = 0, sv = 0, sl = 1;
+    const int got = fscanf(f, "%63s %llx %d %llx %d %d", g, &fo, &kept, &donor, &sv, &sl);
+    fclose(f);
+    if (got < 3) return 0;
+    snprintf(game, game_size, "%s", g);
+    *folder = fo, *saves = got >= 5 ? sv : 0, *slot = got >= 6 ? sl : 1;
+    return 1;
+}
+// (a path's last part, looked for in its folder's list: see listed_in)
+static int listed_in_path(const char *path) {
+    char dir[600];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (!slash) return 0;
+    *slash = 0;
+    return listed_in(dir, slash + 1);
+}
+// Each file of a folder, by its path under base: called as fn(rel, ctx). Folders gone into to depth 12.
+typedef void (*FileFn)(const char *rel, void *ctx);
+static void walk_files(const char *base, const char *rel, int depth, FileFn fn, void *ctx) {
+    char dir[700];
+    snprintf(dir, sizeof dir, rel[0] ? "%s/%s" : "%s%s", base, rel);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    char sub[700];
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(sub, sizeof sub, rel[0] ? "%s/%s" : "%s%s", rel, e->d_name);
+        char full[1400];
+        snprintf(full, sizeof full, "%s/%s", base, sub);
+        if (is_dir(full)) {
+            if (depth < 12) walk_files(base, sub, depth + 1, fn, ctx);
+        } else
+            fn(sub, ctx);
+    }
+    closedir(d);
+}
+// The mods turned on, in order: their names (folders of <home>/mods) from <home>/mods.cfg, as listed in the folder (by name)
+static int mods_on_list(const char *home, char names[][64], int most) {
+    char cfg_path[300];
+    snprintf(cfg_path, sizeof cfg_path, "%s/mods.cfg", home);
+    static char on[64][64];
+    int n_on = 0;
+    FILE *f = fopen(cfg_path, "r");
+    if (f) {
+        char line[128];
+        while (n_on < 64 && fgets(line, sizeof line, f)) {
+            line[strcspn(line, "\r\n")] = 0;
+            if (line[0]) snprintf(on[n_on++], sizeof on[0], "%s", line);
+        }
+        fclose(f);
+    }
+    int n = 0;
+    for (int k = 0; k < n_on && n < most; k++) {
+        char dir[400];
+        snprintf(dir, sizeof dir, "%s/mods/%s", home, on[k]);
+        if (is_dir(dir)) snprintf(names[n++], 64, "%s", on[k]);
+    }
+    // (in the folder's order, by name: the one later in it wins a file two have)
+    for (int a = 0; a < n; a++)
+        for (int b = a + 1; b < n; b++)
+            if (strcasecmp(names[a], names[b]) > 0) {
+                char t[64];
+                memcpy(t, names[a], 64), memcpy(names[a], names[b], 64), memcpy(names[b], t, 64);
+            }
+    return n;
+}
+// ---- Mods (a game's own folder of them: /nx2/<game>/mods/<mod>/, each with romfs/ and, if it has code, exefs/) ----
+// At a start, the files of the mods turned on (/nx2/<game>/mods.cfg, one name a line) are MOVED into the title's place in
+// kaiHEN's folder (renamed on the card: instant, nothing copied): romfs/<path> over the game's files, exefs/<file> in place of the
+// game's code file of that name. Two mods with the same file: the one later in the list (by name) is used, the other's file
+// stays in its mod. A file of the game's own that a mod takes the place of is set aside as <file>.nx2game. Each move is written
+// to /nx2/<game>/mods-in.txt as it is done, so that Put back (mods_out) moves every file back to its mod, whatever happened.
+// Lines: "M\t<in kaiHEN's folder>\t<in the mod>" a mod's file moved in; "U\t<in kaiHEN's folder>" the last such move there undone
+// (another mod's file took its place); "A\t<in kaiHEN's folder>" the game's own file there set aside as <...>.nx2game.
+#define MODS_IN_LOG "mods-in.txt"
+static void mkdirs_for(const char *file) {  // (the folders a file is to be in)
+    char p[512];
+    snprintf(p, sizeof p, "%s", file);
+    for (char *s = p + 6; *s; s++)  // (past "sdmc:/")
+        if (*s == '/') {
+            *s = 0;
+            mkdir(p, 0777);
+            *s = '/';
+        }
+}
+// (folders left empty under dir, taken out; dir too if it ends empty)
+static void prune_empty(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    char names[64][256];
+    int n = 0;
+    struct dirent *e;
+    char full[600];
+    while ((e = readdir(d)) && n < 64) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(full, sizeof full, "%s/%s", dir, e->d_name);
+        if (is_dir(full)) snprintf(names[n++], sizeof names[0], "%s", e->d_name);
+    }
+    closedir(d);
+    char sub[600];
+    for (int k = 0; k < n; k++) {
+        snprintf(sub, sizeof sub, "%s/%s", dir, names[k]);
+        prune_empty(sub);
+    }
+    rmdir(dir);  // (fails, as it should, while anything is in it)
+}
+typedef struct {
+    char kind;
+    char *dst, *src;
+    int live;
+} ModMove;
+// Every mod's file back in its mod, and the game's own set-aside files back in their places. 0 when all of it went, or there
+// was nothing; -1 else (the record stays, for the next try). home: the game's folder; at: the title's place in kaiHEN's folder.
+static int mods_out(const char *home, const char *at) {
+    char log_path[300];
+    snprintf(log_path, sizeof log_path, "%s/" MODS_IN_LOG, home);
+    FILE *f = fopen(log_path, "r");
+    if (!f) return 0;
+    ModMove *mv = NULL;
+    int n = 0, cap = 0, bad = 0;
+    static char line[1200];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0] || line[1] != '\t') continue;
+        char *dst = line + 2, *src = strchr(dst, '\t');
+        if (src) *src++ = 0;
+        if (line[0] == 'U') {  // (the last live move to that place: undone already)
+            for (int k = n - 1; k >= 0; k--)
+                if (mv[k].kind == 'M' && mv[k].live && !strcmp(mv[k].dst, dst)) {
+                    mv[k].live = 0;
+                    break;
+                }
+            continue;
+        }
+        if (n == cap) {
+            cap = cap ? cap * 2 : 256;
+            ModMove *grown = realloc(mv, sizeof *mv * cap);
+            if (!grown) break;
+            mv = grown;
+        }
+        mv[n].kind = line[0], mv[n].live = 1;
+        mv[n].dst = strdup(dst), mv[n].src = src ? strdup(src) : NULL;
+        n++;
+    }
+    fclose(f);
+    int back = 0;
+    for (int k = n - 1; k >= 0; k--) {  // (the mods' files, last moved first)
+        if (mv[k].kind != 'M' || !mv[k].live || !mv[k].src) continue;
+        if (!listed_in_path(mv[k].dst)) continue;  // (not there: gone back already)
+        mkdirs_for(mv[k].src);
+        if (rename(mv[k].dst, mv[k].src)) say("  a mod's file, %s, not moved back to %s\n", mv[k].dst, mv[k].src), bad = 1;
+        else {
+            back++;
+            if (lfs_copied) lfs_copied(mv[k].src);  // (for the progress on screen)
+        }
+    }
+    for (int k = n - 1; k >= 0; k--) {  // (the game's own files that were set aside)
+        if (mv[k].kind != 'A') continue;
+        char aside[700];
+        snprintf(aside, sizeof aside, "%s.nx2game", mv[k].dst);
+        if (listed_in_path(aside) && rename(aside, mv[k].dst)) say("  %s not put back as %s\n", aside, mv[k].dst), bad = 1;
+    }
+    for (int k = 0; k < n; k++) free(mv[k].dst), free(mv[k].src);
+    free(mv);
+    if (!bad) {
+        char romfs[300];
+        snprintf(romfs, sizeof romfs, "%s/romfs", at);
+        prune_empty(romfs);  // (the folders made for the mods' files; the game's own loose files, if any, stay)
+        remove(log_path);
+        if (back) say("mods: %d file(s) moved back to their mods\n", back);
+    }
+    return bad ? -1 : 0;
+}
+typedef struct {
+    FILE *log;
+    const char *at, *mod_dir;
+    char **dst, **src;  // (the moves done so far, live: to give an earlier mod's file back when a later one has it too)
+    int n, cap, moved, failed, set_aside;
+} ModsIn;
+static void mod_file_in(const char *rel, void *ctx) {
+    ModsIn *m = ctx;
+    if (strncmp(rel, "romfs/", 6) && strncmp(rel, "exefs/", 6)) return;  // (only those: Code/, about.txt and the like stay)
+    if (!strncmp(rel, "exefs/", 6) && strchr(rel + 6, '/')) return;  // (exefs/ is one level)
+    char dst[900], src[900];
+    snprintf(dst, sizeof dst, "%s/%s", m->at, rel), snprintf(src, sizeof src, "%s/%s", m->mod_dir, rel);
+    mkdirs_for(dst);
+    int earlier = -1;
+    for (int k = m->n - 1; k >= 0 && earlier < 0; k--)
+        if (m->dst[k] && !strcmp(m->dst[k], dst)) earlier = k;
+    if (earlier >= 0) {  // (an earlier mod's file there: back to its mod, this one goes in)
+        if (rename(dst, m->src[earlier])) {
+            m->failed++;
+            return;
+        }
+        fprintf(m->log, "U\t%s\n", dst), fflush(m->log);
+        free(m->dst[earlier]), free(m->src[earlier]);
+        m->dst[earlier] = m->src[earlier] = NULL;
+    } else if (exists(dst)) {  // (the game's own file there: set aside)
+        char aside[920];
+        snprintf(aside, sizeof aside, "%s.nx2game", dst);
+        if (exists(aside) || rename(dst, aside)) {
+            m->failed++;
+            return;
+        }
+        fprintf(m->log, "A\t%s\n", dst), fflush(m->log);
+        m->set_aside++;
+    }
+    if (rename(src, dst)) {
+        m->failed++;
+        return;
+    }
+    fprintf(m->log, "M\t%s\t%s\n", dst, src), fflush(m->log);
+    if (lfs_copied) lfs_copied(dst);  // (for the progress on screen)
+    if (m->n == m->cap) {
+        m->cap = m->cap ? m->cap * 2 : 256;
+        m->dst = realloc(m->dst, sizeof *m->dst * m->cap), m->src = realloc(m->src, sizeof *m->src * m->cap);
+    }
+    m->dst[m->n] = strdup(dst), m->src[m->n] = strdup(src), m->n++;
+    m->moved++;
+}
+// The mods turned on moved into the title's place (at), as said above. 0, or -1 when the record can't be written (nothing moved).
+static int mods_in(const char *home, const char *at) {
+    static char names[64][64];
+    const int n = mods_on_list(home, names, 64);
+    if (!n) {
+        say("mods: none turned on\n");
+        return 0;
+    }
+    char log_path[300];
+    snprintf(log_path, sizeof log_path, "%s/" MODS_IN_LOG, home);
+    ModsIn m = {0};
+    m.at = at;
+    if (!(m.log = fopen(log_path, "a"))) {
+        say("mods: the record of their moves (%s) can't be written: none put in\n", log_path);
+        return -1;
+    }
+    for (int k = 0; k < n; k++) {
+        char dir[400];
+        snprintf(dir, sizeof dir, "%s/mods/%s", home, names[k]);
+        m.mod_dir = dir;
+        const int moved = m.moved, failed = m.failed, aside = m.set_aside;
+        walk_files(dir, "", 0, mod_file_in, &m);
+        say("mods: %s: %d file(s) put in%s%s\n", names[k], m.moved - moved,
+            m.set_aside > aside ? " (some in place of the game's own, set aside)" : "", m.failed > failed ? "; SOME couldn't be" : "");
+    }
+    fclose(m.log);
+    for (int k = 0; k < m.n; k++) free(m.dst[k]), free(m.src[k]);
+    free(m.dst), free(m.src);
+    return 0;
+}
 
 
 // ---------------------------------------------------------------- what an earlier start moved, put back
@@ -113,6 +385,12 @@ static int put_back_at(const char *state, const char *root) {
     snprintf(at, sizeof at, CONTENTS "/%016llx", folder);
     snprintf(home, sizeof home, "%s/%s", root, game);
     int bad = 0;
+    // (the mods' files, back in their mods first: with any of them still in the title's place, nothing else is moved, or the rest
+    // of them would go into the game's folder with its own files)
+    if (mods_out(home, at) < 0) {
+        say("  the mods' files couldn't all be moved back to their mods: nothing more is put back now (the state stays)\n");
+        return -1;
+    }
     snprintf(from, sizeof from, "%s/exefs", at), snprintf(to, sizeof to, "%s/exefs", home);
     stand_in_out(from, home);  // (the launcher's additions to the game's code, out first)
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
@@ -126,17 +404,31 @@ static int put_back_at(const char *state, const char *root) {
     if (exists(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
     snprintf(from, sizeof from, "%s/romfs", at), snprintf(to, sizeof to, "%s/romfs", home);  // (its loose files)
     if (is_dir(from) && rename(from, to)) say("  %s not moved back to %s\n", from, to), bad = 1;
+    // (still listed there: in use. kaiHEN 20261130.1 and later holds the folder of the title the homebrew menu was opened over
+    // while that title runs; nothing in it can be moved then)
+    if (listed_in(at, "exefs") || listed_in(at, "romfs.bin")) {
+        say("  the game's code or files are still in %s: in use while that title runs (the homebrew menu opened over it). Close "
+            "it (HOME, X), open the homebrew menu over another title, and put it back from there\n", at);
+        bad = 1;
+    }
     if (!bad) {
         rmdir(at);
         if (kept) {
             snprintf(from, sizeof from, "%s.kept", at);
-            if (rename(from, at)) say("  the donor's own mods, %s, not put back as %s\n", from, at), bad = 1;
+            // (gone: nothing of the donor's to give back, and nothing to wait for. Tried for ever, it kept a state that every start
+            // tried to put back again; 2026-11-30)
+            if (!exists(from)) say("  the donor's own mods, %s, aren't there: nothing of theirs to put back\n", from);
+            else if (rename(from, at)) say("  the donor's own mods, %s, not put back as %s\n", from, at), bad = 1;
         }
     }
     say("%s's code and files %s from the place of %016llx\n", game, bad ? "NOT all moved back" : "moved back", folder);
     // (the game's saves, played in the donor's: copied to the card, and the donor's own put back. If that fails the state stays,
     // and the next start tries again: the donor's own saves are never left lost)
-    if (saves && swap_out(donor, game, slot, root) < 0) bad = 1;
+    // (only once the game is out of the title's place: while it is still there, its saves stay with it, swapped in, and the state
+    // stays for the next try. Swapped out with the game still in place, the next try would take the title's own saves for the
+    // game's)
+    if (bad) say("  saves: left as they are (the game is still in the title's place)\n");
+    else if (saves && swap_out(donor, game, slot, root) < 0) bad = 1;
     if (!bad) remove(state);
     return bad ? -1 : 0;
 }
