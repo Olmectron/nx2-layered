@@ -72,7 +72,7 @@ static void cfg_read(const char *game, DonorCfg *c) {
     if (c->selfsave < 0 || c->selfsave > 9) c->selfsave = 0;
 }
 // whether the stand-in module goes in a game of this kind, with these options
-static int standin_default(int kind) { return kind != 2 && kind != 3 && kind != 4; }
+static int standin_default(int kind) { return kind != 4; }  // (on for every game since 0.3.3: the module loads in native ones too)
 static int standin_of(const DonorCfg *c, int kind) { return kind != 4 && (c->standin >= 0 ? c->standin : standin_default(kind)); }
 static int cfg_write(const char *game, const DonorCfg *c) {
     static const char *const modes[] = {"auto", "current", "random", "title"};

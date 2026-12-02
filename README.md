@@ -133,7 +133,7 @@ insert it, close the title from HOME, and open that game.
 
 ### Saves
 
-- **Saves on the card** (Donor options and the screen before a start; **Yes** by default for Switch games; it needs **Service stand-ins**, and is locked on No without it): the game reads and writes its saves straight in its
+- **Saves on the card** (Donor options and the screen before a start; **Yes** by default; it needs **Service stand-ins**, and is locked on No without it): the game reads and writes its saves straight in its
   slot on the card, through the service stand-in module, and the title's saves on the console are left alone; nothing is
   swapped, and Put back has no saves to move. **No**: the slot's saves are swapped with the title's while the game runs, as in
   earlier versions. The saves are the same files either way (one folder per user in the slot), so the option can be changed at
@@ -163,7 +163,7 @@ insert it, close the title from HOME, and open that game.
   Whole RomFS set to No, a title that keeps less than the game asks for isn't chosen, since a game that asks for more closes as it
   starts: with stock kaiHEN, set it to No for such a game.
 - **Services**: the game is refused the services the title doesn't allow it (each `main.npdm` lists them), and a refusal
-  usually closes it. With **Service stand-ins** **Yes** (the first row of Donor options and of the screen before a start: Yes by default for Switch games, **No by default for Switch 2 games and Switch 2 Editions** since 0.3.1, as the module kept those from starting) and kaiHEN 20261201 or later,
+  usually closes it. With **Service stand-ins** **Yes** (the first row of Donor options and of the screen before a start: Yes by default; **set it to No for a game that closes with an error as it starts**) and kaiHEN 20261201 or later,
   a module put in the game's code (the kaiHEN fork's `standin`, `/switch/nx2-layered/standin.nso`) answers such a service with
   nothing instead: what the game does with it (the network, say) doesn't work, and the game goes on. Graphics, input, files and
   sound are never stood in for. With it off, the settings say before a start when the title doesn't allow services the game

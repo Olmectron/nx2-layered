@@ -769,10 +769,10 @@ static int settings_screen(Game *g, int starting, const char *reason) {
                      "game. No: the slot's saves are swapped with the title's while the game runs, as before. The saves are the "
                      "same either way: switch whenever a game has trouble saving.", g->folder);
         else if (cur == ROW_STANDIN)
-            snprintf(help, sizeof help, "Helps many Switch games start and run in place of another title, and is what keeps their "
-                     "saves on the card. It can keep a Switch 2 game (or a Switch 2 Edition) from starting, so it is No for those "
-                     "by default, and Yes for Switch games. No also turns Saves on the card off. (Yes: a service the title doesn't "
-                     "allow the game is answered with nothing instead of refused, which would close it. kaiHEN 20261201 or later.)");
+            snprintf(help, sizeof help, "IF THE GAME CLOSES WITH AN ERROR AS IT STARTS, SET THIS TO NO. Yes (the default): helps "
+                     "many games start and run in place of another title, and is what keeps their saves on the card. No also turns "
+                     "Saves on the card off: the saves are then swapped with the title's. (Yes: a service the title doesn't allow "
+                     "the game is answered with nothing instead of refused, which would close it. kaiHEN 20261201 or later.)");
         else if (cur == ROW_WHOLE)
             snprintf(help, sizeof help, "Yes (the default): the game's files are served as its whole RomFS, in place of the title's own, "
                      "which a game of many files needs to start with its own files. This takes kaiHEN 20261201 or later (romfs.replace) or "
