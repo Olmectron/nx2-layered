@@ -32,6 +32,9 @@
 #ifndef LFS_SRS
 #define LFS_SRS 0u  // (the system resource size its main.npdm asks for: given at the build; a donor that keeps less isn't taken)
 #endif
+#ifndef LFS_GPU
+#define LFS_GPU 0u  // (a native Switch 2 game's graphics memory, main.npdm's word at 0x10: given at the build)
+#endif
 #ifndef LFS_STACK
 #define LFS_STACK 0u  // (its main thread's stack size, main.npdm's word at 0x1C: given at the build)
 #endif
@@ -445,6 +448,8 @@ static void back_up_saves(u64 donor) {
 
 // ---------------------------------------------------------------- the game moved into the donor's place
 #define STANDIN_NSO "sdmc:/switch/nx2-layered/standin.nso"  // (the service stand-in: standin_in, lfs_core.h)
+// (whether the module goes in: the game's options, by default as its kind has it. standin_of, lfs_donor.h)
+#define STANDIN_ON standin_of(&cfg, LFS_KIND)
 
 // With the nx2 fork's HEN (it reads nx2.ini) the game's files needn't be moved in: kaiHEN's folder gets nx2.ini, which names
 // them where they are: romfs.bin (served as the whole RomFS with Whole RomFS), romfs.layer.bin, the game's romfs/ and each mod's
@@ -580,13 +585,13 @@ static int move_in(u64 folder_id, u64 donor, int slot) {
     }
     // (the title's main.npdm with the game's header fields, and the service stand-in: for a title other than the game itself)
     if (donor) {
-        if (!npdm_made(at, donor, folder_of(folder_id), LFS_SRS, LFS_STACK, LFS_KIND == 4 ? LFS_FLAGS : -1) && !is_32bit(donor)) {
+        if (!npdm_made(at, donor, folder_of(folder_id), LFS_SRS, LFS_STACK, LFS_KIND == 4 ? LFS_FLAGS : -1, 0 /* (LFS_GPU: not until it is tried with a game) */) && !is_32bit(donor)) {
             say("a 32-bit game in a 64-bit title's place needs the title's main.npdm made 32-bit, and it couldn't be: nothing started\n");
             put_back();
             return -1;
         }
         // (the module is 64-bit code: a 32-bit game's process can't load it)
-        if (cfg.standin && LFS_KIND != 4) {
+        if (STANDIN_ON) {
             // (the saves straight from the card: the module opens the card through kaiHEN 20261201's RO; Donor options)
             char sv[300] = "";
             if (cfg.sdsaves && slot && hen_serves_npdm()) {
@@ -601,7 +606,8 @@ static int move_in(u64 folder_id, u64 donor, int slot) {
             if (sv[0] && !saves_on_card) say("saves: the module on the card can't serve them (an earlier one?): swapped with the title's instead\n");
         }
         else say(LFS_KIND == 4 ? "the service stand-in isn't put in a 32-bit game (it is 64-bit code): a service the title doesn't allow is refused\n"
-                               : "Service stand-ins: No: a service the title doesn't allow is refused, as the console does\n");
+                               : "Service stand-ins: No: a service the title doesn't allow is refused, as the console does, and the "
+                                 "saves are swapped with the title's\n");
     }
     // (the name filter without its service: when the game has a copy of its sdk made so (tools/layered.py, ngc_sdk) and its Donor
     // options say so (the default), that copy is moved in as the game's sdk, and the game's own set aside as sdk.nx2 beside it;
@@ -740,6 +746,23 @@ int main(int argc, char **argv) {
     // the reason, checked or not: they can be changed there and + tried again.
     prog_st[1] = 2, prog_on = 0;  // (the settings, if shown, draw themselves; the progress takes up again after them)
     static Game g;
+    // (saves served from the card by the stand-in module: the title's save is never written, so its size doesn't matter: no
+    // title is left out for a small save, nothing is warned of and no enlarging is offered. Seen again after the settings, where
+    // the stand-in can be turned off)
+    const u64 own_save = need_save, own_journal = need_journal;
+    const int own_note = lfs_save_note;
+    int card_was = -1;
+#define NEED_NOW()                                                                                                             \
+    do {                                                                                                                       \
+        const int card = cfg.sdsaves && STANDIN_ON && exists(STANDIN_NSO) && hen_serves_npdm();             \
+        if (card != card_was) {                                                                                                \
+            card_was = card;                                                                                                   \
+            need_save = card ? 0 : own_save, need_journal = card ? 0 : own_journal, lfs_save_note = card ? 0 : own_note;      \
+            g.save = need_save, g.journal = need_journal;                                                                      \
+            if (card) say("saves on the card: the title's save size doesn't matter (it isn't written)\n");                    \
+        }                                                                                                                      \
+    } while (0)
+    NEED_NOW();
     snprintf(g.folder, sizeof g.folder, "%s", LFS_NAME);
     snprintf(g.name, sizeof g.name, "%s", LFS_DISPLAY);
     g.title = LFS_TITLE, g.kind = LFS_KIND, g.save = need_save, g.journal = need_journal, g.srs = LFS_SRS;
@@ -754,6 +777,7 @@ int main(int argc, char **argv) {
             screen_open();
             const int go = settings_screen(&g, 1, reason[0] ? reason : NULL);
             cfg = g.cfg;
+            NEED_NOW();
             say("settings shown%s: %s; slot %d%s\n", reason[0] ? " (it couldn't start)" : b_held && !cfg.ask ? " (B held)" : "",
                 go ? "started" : "left, nothing started", cfg.slot, cfg.ask ? "" : "; not to be shown again");
             if (cfg.selfsave) say("  in place of itself: save slot %d\n", cfg.selfsave);
@@ -821,7 +845,7 @@ int main(int argc, char **argv) {
         static char missing_svc[400];
         // (with the service stand-in on, a refused service doesn't close the game: not warned of)
         static char with_standin[1400];
-        if (allowed && cfg.standin && LFS_KIND != 4 && exists(STANDIN_NSO))
+        if (allowed && STANDIN_ON && exists(STANDIN_NSO))
             allowed = standin_allowed(allowed, LFS_SERVICES, with_standin, sizeof with_standin);
         if (allowed && donor != warned_svc && services_missing(LFS_SERVICES, allowed, missing_svc, sizeof missing_svc)) {
             warned_svc = donor;

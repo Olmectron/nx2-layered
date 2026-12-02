@@ -28,7 +28,10 @@ enum { MODE_AUTO, MODE_CURRENT, MODE_RANDOM, MODE_TITLE };
 // (whole: the game's files (romfs.bin) served as its whole RomFS, in place of the title's own (romfs.whole put beside them in
 // kaiHEN's folder): what a game of many files needs. It takes a modified kaiHEN; stock kaiHEN ignores the mark. Yes by default)
 // (standin: a service the title doesn't allow the game answered by the stand-in module (/switch/nx2-layered/standin.nso, the
-// kaiHEN fork's standin/) with "done, nothing" instead of the refusal that closes the game. Yes by default; an advanced option)
+// kaiHEN fork's standin/) with "done, nothing" instead of the refusal that closes the game. donor.cfg's standinsay=0|1; not
+// said (-1), it is as the game's kind has it: Yes for a game of the earlier console, No for a native game and an enhanced
+// edition, where it kept a game from starting (2026-12-01). Never for a 32-bit game: the module is 64-bit code. standin_of.
+// The earlier key, standin=, is no longer read: it was written Yes for every game.)
 typedef struct {
     int mode, self, slot, ask, selfsave, whole, ngc;  // (ngc: the name filter's stand-in, an advanced option of Donor options)
     int standin;
@@ -40,7 +43,7 @@ typedef struct {
 
 static void cfg_read(const char *game, DonorCfg *c) {
     c->mode = MODE_AUTO, c->self = 1, c->title = 0, c->slot = 1, c->ask = 1, c->selfsave = 0, c->whole = 1, c->ngc = 1;
-    c->standin = 1, c->paths = 1, c->sdsaves = 1;
+    c->standin = -1, c->paths = 1, c->sdsaves = 1;
     char p[256], line[128];
     snprintf(p, sizeof p, "sdmc:/nx2/%s/donor.cfg", game);
     FILE *f = fopen(p, "r");
@@ -59,7 +62,7 @@ static void cfg_read(const char *game, DonorCfg *c) {
         else if (!strcmp(line, "selfsave")) c->selfsave = atoi(v);
         else if (!strcmp(line, "whole")) c->whole = atoi(v) != 0;
         else if (!strcmp(line, "ngc")) c->ngc = atoi(v) != 0;
-        else if (!strcmp(line, "standin")) c->standin = atoi(v) != 0;
+        else if (!strcmp(line, "standinsay")) c->standin = atoi(v) != 0;
         else if (!strcmp(line, "paths")) c->paths = atoi(v) != 0;
         else if (!strcmp(line, "sdsaves")) c->sdsaves = atoi(v) != 0;
     }
@@ -68,14 +71,18 @@ static void cfg_read(const char *game, DonorCfg *c) {
     if (c->slot < 1 || c->slot > 9) c->slot = 1;
     if (c->selfsave < 0 || c->selfsave > 9) c->selfsave = 0;
 }
+// whether the stand-in module goes in a game of this kind, with these options
+static int standin_default(int kind) { return kind != 2 && kind != 3 && kind != 4; }
+static int standin_of(const DonorCfg *c, int kind) { return kind != 4 && (c->standin >= 0 ? c->standin : standin_default(kind)); }
 static int cfg_write(const char *game, const DonorCfg *c) {
     static const char *const modes[] = {"auto", "current", "random", "title"};
     char p[256];
     snprintf(p, sizeof p, "sdmc:/nx2/%s/donor.cfg", game);
     FILE *f = fopen(p, "w");
     if (!f) return -1;
-    fprintf(f, "mode=%s\nself=%d\nslot=%d\nask=%d\nselfsave=%d\nwhole=%d\nngc=%d\nstandin=%d\npaths=%d\nsdsaves=%d\n", modes[c->mode], c->self, c->slot,
-            c->ask, c->selfsave, c->whole, c->ngc, c->standin, c->paths, c->sdsaves);
+    fprintf(f, "mode=%s\nself=%d\nslot=%d\nask=%d\nselfsave=%d\nwhole=%d\nngc=%d\npaths=%d\nsdsaves=%d\n", modes[c->mode], c->self, c->slot,
+            c->ask, c->selfsave, c->whole, c->ngc, c->paths, c->sdsaves);
+    if (c->standin >= 0) fprintf(f, "standinsay=%d\n", c->standin);
     if (c->title) fprintf(f, "title=%016llx\n", (unsigned long long)c->title);
     return fclose(f) ? -1 : 0;
 }

@@ -38,7 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\',
 sys.path.insert(0, f'{ROOT}/tools')
 import devkit as B  # noqa: E402  (the compiler and its flags)
 
-VERSION = '0.3.0'  # (nx2-layered's: its programs show it)
+VERSION = '0.3.1'  # (nx2-layered's: its programs show it)
 MODULES = ['rtld', 'main'] + [f'subsdk{k}' for k in range(10)] + ['sdk']
 
 
@@ -241,6 +241,7 @@ def make(name, shown=None, save_size=None):
     srs = struct.unpack_from('<I', d, 0x14)[0] if d[:4] == b'META' else 0
     # (and its main thread's stack, 0x1C: kaiHEN 20261201 lets the title's main.npdm be served with both, the launcher's npdm_made)
     stack = struct.unpack_from('<I', d, 0x1C)[0] if d[:4] == b'META' else 0
+    gpu = struct.unpack_from('<I', d, 0x10)[0] if d[:4] == b'META' else 0  # (a native Switch 2 game's graphics memory)
     if srs:
         print(f'{name}: needs {srs >> 20} MB of system resources: it runs in place of a title that keeps as much only')
     services = npdm_services(d)
@@ -274,7 +275,7 @@ def make(name, shown=None, save_size=None):
     cflags, _ = B.target_flags('switch2')
     elf = f'{obj}/launcher.elf'
     B.run([B.GCC, *B.ARCH, '-O2', '-Wall', *cflags, f'-DLFS_NAME="{name}"', f'-DLFS_DISPLAY="{display}"', f'-DLFS_TITLE=0x{title:016x}ull',
-           f'-DLFS_KIND={kind}', f'-DLFS_ASPACE={aspace}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'-DLFS_SRS={srs}u', f'-DLFS_STACK={stack}u', f'-DLFS_FLAGS={d[0x0C] if d[:4] == b"META" else -1}', '-DLFS_SERVICES="' + ''.join(s + ' ' for s in services) + '"', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
+           f'-DLFS_KIND={kind}', f'-DLFS_ASPACE={aspace}', f'-DLFS_SAVE={save[0]}ull', f'-DLFS_VERSION="{version}"', f'-DLFS_JOURNAL={save[1]}ull', f'-DLFS_SRS={srs}u', f'-DLFS_STACK={stack}u', f'-DLFS_GPU={gpu}u', f'-DLFS_FLAGS={d[0x0C] if d[:4] == b"META" else -1}', '-DLFS_SERVICES="' + ''.join(s + ' ' for s in services) + '"', f'{ROOT}/layered/launcher.c', '-o', elf, f'-specs={B.DKP}/libounce/switch.specs', f'-L{B.DKP}/libounce/lib', '-lnx'])
     for old in ('ngc-stand-in.nso', 'ngc-sdk.nso'):  # (the name filter without its service, made anew; and the first try's)
         if os.path.isfile(f'{obj}/{old}'):
             os.remove(f'{obj}/{old}')
@@ -285,7 +286,7 @@ def make(name, shown=None, save_size=None):
         else:
             print(f'NOTE: {name} opens the console\'s name filter (ngc), but its sdk isn\'t one this patches: in place of a title '
                   'that doesn\'t allow ngc:u it may close as a name is entered')
-    open(f'{obj}/direct.txt', 'w', encoding='utf-8').write(f'{title:016x} {kind} {display}\nsave {save[0]} {save[1]}\naspace {aspace}\nsrs {srs}\n')  # (for Donor options)
+    open(f'{obj}/direct.txt', 'w', encoding='utf-8').write(f'{title:016x} {kind} {display}\nsave {save[0]} {save[1]}\naspace {aspace}\nsrs {srs}\nstack {stack}\ngpu {gpu}\nflags {d[0x0C] if d[:4] == b"META" else -1}\nservices ' + ''.join(s + ' ' for s in services) + '\n')  # (for Donor options, and for nx2-flow: the folder keeps no main.npdm)
     nacp = f'{obj}/launcher.nacp'
     named = shown.get('title') or info.get('title') or name
     maker = shown.get('author') or info.get('author')

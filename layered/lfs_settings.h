@@ -566,13 +566,13 @@ enum { ROW_MODE, ROW_TITLE, ROW_SLOT, ROW_SELF, ROW_WHOLE, ROW_NGC, ROW_STANDIN,
 static int settings_screen(Game *g, int starting, const char *reason) {
     // (the rows shown, in order. The screen before a start leaves out whether the game may run in place of itself: Donor options
     // sets it, Yes by default; it has the Start button instead)
-    int list[11], rows = 0;
+    int list[12], rows = 0;
+    // (first of all, in both screens: whether the stand-in module goes in, and with it the saves on the card)
+    list[rows++] = ROW_STANDIN, list[rows++] = ROW_SDSAVES;
     list[rows++] = ROW_MODE, list[rows++] = ROW_TITLE, list[rows++] = ROW_SLOT;
     if (!starting) list[rows++] = ROW_SELF;
     list[rows++] = ROW_WHOLE;
     if (!starting) list[rows++] = ROW_NGC;  // (advanced: Donor options only)
-    if (!starting) list[rows++] = ROW_STANDIN;
-    if (!starting) list[rows++] = ROW_SDSAVES;  // (Donor options only, as the other advanced ones)
     list[rows++] = ROW_MODS;
     list[rows++] = ROW_ASK;
     mods_read(g->folder);
@@ -639,7 +639,13 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         } else if (cur == ROW_NGC && (left || right)) {
             g->cfg.ngc = !g->cfg.ngc;
         } else if (cur == ROW_STANDIN && (left || right)) {
-            g->cfg.standin = !g->cfg.standin;
+            // (the other of what it is now; said in donor.cfg only when it isn't the default for the game's kind)
+            if (g->kind != 4) {
+                const int to = !standin_of(&g->cfg, g->kind);
+                g->cfg.standin = to == standin_default(g->kind) ? -1 : to;
+            }
+        } else if (cur == ROW_SDSAVES && (left || right) && !standin_of(&g->cfg, g->kind)) {
+            // (locked while the stand-in is No: it is what serves them)
         } else if (cur == ROW_SDSAVES && (left || right)) {
             g->cfg.sdsaves = !g->cfg.sdsaves;
         } else if (cur == ROW_WHOLE && (left || right)) {
@@ -668,7 +674,7 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         else text(48, 112, kind_rule(g->kind), 2, C_DIM, 0);
         const char *labels[11] = {"Runs in place of", "The chosen title", is_itself ? "Saves (in place of itself)" : "Save slot",
                                   "May run in place of itself", "Whole RomFS", "Name filter stand-in (advanced)",
-                                  "Service stand-ins (advanced)", "Saves on the card (advanced)", "Mods", "Don't show this again", ""};
+                                  "Service stand-ins", "Saves on the card", "Mods", "Don't show this again", ""};
         char values[11][128];
         snprintf(values[ROW_MODE], sizeof values[0], "< %s >", mode_short[g->cfg.mode]);
         if (g->cfg.title)  // (said when it can't start now: its card out, or not downloaded; and its kind, 32 or 64-bit read)
@@ -682,8 +688,11 @@ static int settings_screen(Game *g, int starting, const char *reason) {
         snprintf(values[ROW_SELF], sizeof values[0], "< %s >", g->cfg.self ? "Yes" : "No");
         snprintf(values[ROW_WHOLE], sizeof values[0], "< %s >", g->cfg.whole ? "Yes" : "No");
         snprintf(values[ROW_NGC], sizeof values[0], "< %s >", g->cfg.ngc ? "Yes" : "No");
-        snprintf(values[ROW_STANDIN], sizeof values[0], "< %s >", g->cfg.standin ? "Yes" : "No");
-        snprintf(values[ROW_SDSAVES], sizeof values[0], "< %s >", g->cfg.sdsaves ? "Yes" : "No");
+        const int standin_now = standin_of(&g->cfg, g->kind);
+        if (g->kind == 4) snprintf(values[ROW_STANDIN], sizeof values[0], "No (not for a 32-bit game)");
+        else snprintf(values[ROW_STANDIN], sizeof values[0], "< %s >", standin_now ? "Yes" : "No");
+        if (!standin_now) snprintf(values[ROW_SDSAVES], sizeof values[0], "No (needs Service stand-ins)");
+        else snprintf(values[ROW_SDSAVES], sizeof values[0], "< %s >", g->cfg.sdsaves ? "Yes" : "No");
         int clashes = 0;
         for (int k = 0; k < mod_n; k++) clashes |= mod_list[k].on && mod_list[k].shares;
         if (mod_n) snprintf(values[ROW_MODS], sizeof values[0], "%d of %d on%s  (A: the list)", mods_on_count(), mod_n,
@@ -701,7 +710,8 @@ static int settings_screen(Game *g, int starting, const char *reason) {
                 text_mid(W / 2, y + 12, st, 3, C_BG);
                 continue;
             }
-            const int dim = k == ROW_TITLE && g->cfg.mode != MODE_TITLE;
+            const int dim = (k == ROW_TITLE && g->cfg.mode != MODE_TITLE) || (k == ROW_SDSAVES && !standin_now) ||
+                            (k == ROW_STANDIN && g->kind == 4);
             round_box(48, y, W - 96, row_h, 12, i == at ? C_CARD_HI : C_CARD);
             if (i == at) fill(48, y + 9, 6, row_h - 18, C_ACCENT);
             const int ty0 = y + (row_h - 18) / 2;  // (a row's one line of text, in its middle)
@@ -759,10 +769,10 @@ static int settings_screen(Game *g, int starting, const char *reason) {
                      "game. No: the slot's saves are swapped with the title's while the game runs, as before. The saves are the "
                      "same either way: switch whenever a game has trouble saving.", g->folder);
         else if (cur == ROW_STANDIN)
-            snprintf(help, sizeof help, "Yes (the default): a service the title doesn't allow the game (it runs with that title's "
-                     "permissions) is answered with nothing instead of refused, which would close the game: what the game does with it "
-                     "(the network, say) doesn't work, and the game goes on. Its graphics, input, files and sound are never stood in "
-                     "for. It takes kaiHEN 20261201 or later. No: refused, as the console does.");
+            snprintf(help, sizeof help, "Helps many Switch games start and run in place of another title, and is what keeps their "
+                     "saves on the card. It can keep a Switch 2 game (or a Switch 2 Edition) from starting, so it is No for those "
+                     "by default, and Yes for Switch games. No also turns Saves on the card off. (Yes: a service the title doesn't "
+                     "allow the game is answered with nothing instead of refused, which would close it. kaiHEN 20261201 or later.)");
         else if (cur == ROW_WHOLE)
             snprintf(help, sizeof help, "Yes (the default): the game's files are served as its whole RomFS, in place of the title's own, "
                      "which a game of many files needs to start with its own files. This takes kaiHEN 20261201 or later (romfs.replace) or "
