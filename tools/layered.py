@@ -38,7 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace('\\',
 sys.path.insert(0, f'{ROOT}/tools')
 import devkit as B  # noqa: E402  (the compiler and its flags)
 
-VERSION = '0.3.1'  # (nx2-layered's: its programs show it)
+VERSION = '0.3.2'  # (nx2-layered's: its programs show it)
 MODULES = ['rtld', 'main'] + [f'subsdk{k}' for k in range(10)] + ['sdk']
 
 
